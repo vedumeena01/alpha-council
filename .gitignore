@@ -46,3 +46,11 @@ update_consolidated.py
 *.swo
 .DS_Store
 Thumbs.db
+
+# Frontend & Local Runtime Artifacts
+frontend/node_modules/
+frontend/dist/
+*.tsbuildinfo
+*.sqlite3
+*.sqlite
+STOP_PAPER_REPLAY

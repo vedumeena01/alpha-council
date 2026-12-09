@@ -1,0 +1,221 @@
+"""Integration tests for Alpha Council V2 read-only FastAPI dashboard endpoints."""
+
+import hashlib
+import json
+import sqlite3
+from fastapi.testclient import TestClient
+
+from alphacouncil.api.app import create_app
+from alphacouncil.paper_runtime import PaperReplayRuntime
+
+
+def _file_sha256(path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def test_all_api_routes_are_strictly_read_only():
+    app = create_app(db_path="nonexistent_test.sqlite3")
+    for route in app.routes:
+        if getattr(route, "path", "").startswith("/api"):
+            methods = set(getattr(route, "methods", set()))
+            assert methods.issubset({"GET", "HEAD"}), (
+                f"Route {route.path} exposes non-read-only methods: {methods}"
+            )
+
+
+def test_live_sqlite_checkpoint_integration_and_immutability(tmp_path):
+    db = tmp_path / "paper_replay.sqlite3"
+    rt = PaperReplayRuntime(db, equity=100_000.0, seed=42, bars=150)
+    try:
+        for _ in range(91):
+            rt.step()
+    finally:
+        rt.close()
+
+    before_hash = _file_sha256(db)
+    app = create_app(db_path=str(db), equity=100_000.0, seed=42, bars=150)
+    client = TestClient(app)
+
+    health = client.get("/api/health")
+    assert health.status_code == 200
+    h_json = health.json()
+    assert h_json["status"] == "ok"
+    assert h_json["sqlite_connected"] is True
+    assert h_json["fingerprint_verified"] is True
+    assert h_json["safety"]["read_only"] is True
+    assert h_json["safety"]["real_money_trading_enabled"] is False
+    assert h_json["safety"]["is_mock"] is False
+
+    dash = client.get("/api/dashboard?source=sqlite")
+    assert dash.status_code == 200
+    d = dash.json()
+    assert d["safety"]["execution_mode"] == "SYNTHETIC_PAPER_REPLAY"
+    assert d["safety"]["data_source"] == "SQLITE_CHECKPOINT"
+    assert d["safety"]["is_mock"] is False
+    assert d["connection"]["connection_status"] == "CONNECTED"
+    assert d["connection"]["fingerprint_verified"] is True
+    assert d["connection"]["replay_cursor_index"] == 121
+    assert d["connection"]["replay_total_bars"] == 150
+    assert d["portfolio"]["starting_capital_inr"] == 100_000.0
+    assert d["portfolio"]["open_positions_count"] == 2
+    assert d["portfolio"]["pending_orders_count"] == 1
+    assert d["portfolio"]["closed_trades_count"] == 6
+    assert len(d["signals"]) == 5
+    assert len(d["logs"]) >= 5
+
+    # Active positions have mark-to-market unrealized P&L
+    positions = client.get("/api/positions?source=sqlite").json()
+    assert len(positions) == 2
+    for pos in positions:
+        assert pos["current_price"] is not None
+        assert pos["unrealized_pnl_inr"] is not None
+        assert pos["is_mock"] is False
+
+    # Pending orders include distance to limit and expiry countdown
+    orders = client.get("/api/orders?source=sqlite").json()
+    assert len(orders) == 1
+    assert orders[0]["sessions_remaining"] is not None
+    assert orders[0]["is_mock"] is False
+
+    # Trade filtering works
+    all_trades = client.get("/api/trades?source=sqlite").json()
+    assert all_trades["total_count"] == 6
+    win_trades = client.get("/api/trades?source=sqlite&outcome=win").json()
+    loss_trades = client.get("/api/trades?source=sqlite&outcome=loss").json()
+    assert win_trades["filtered_count"] + loss_trades["filtered_count"] == 6
+
+    # Chart respects zero-lookahead cursor (121 bars, not 150)
+    chart = client.get("/api/charts/RELIANCE?source=sqlite")
+    assert chart.status_code == 200
+    c = chart.json()
+    assert c["fingerprint_verified"] is True
+    assert c["bars_count"] == 121
+    assert c["candles"][-1]["session"] == "SIM-D121"
+
+    missing_chart = client.get("/api/charts/UNKNOWN_TICKER?source=sqlite")
+    assert missing_chart.status_code == 404
+
+    # Verify SQLite file was never modified by any API read
+    assert _file_sha256(db) == before_hash
+
+
+def test_runtime_advances_visible_to_read_only_api(tmp_path):
+    db = tmp_path / "live_step.sqlite3"
+    rt = PaperReplayRuntime(db, equity=100_000.0, seed=42, bars=150)
+    app = create_app(db_path=str(db), equity=100_000.0, seed=42, bars=150)
+    client = TestClient(app)
+    try:
+        r1 = client.get("/api/connection?source=sqlite").json()
+        assert r1["replay_cursor_index"] == 30
+
+        rt.step()
+        rt.step()
+        r2 = client.get("/api/connection?source=sqlite").json()
+        assert r2["replay_cursor_index"] == 32
+    finally:
+        rt.close()
+
+
+def test_config_mismatch_degrades_gracefully(tmp_path):
+    db = tmp_path / "mismatch.sqlite3"
+    rt = PaperReplayRuntime(db, equity=250_000.0, seed=7, bars=90)
+    try:
+        rt.step()
+    finally:
+        rt.close()
+
+    app = create_app(db_path=str(db), equity=100_000.0, seed=42, bars=150)
+    client = TestClient(app)
+    dash = client.get("/api/dashboard?source=sqlite")
+    assert dash.status_code == 200
+    d = dash.json()
+    assert d["connection"]["connection_status"] == "DEGRADED_CONFIG_MISMATCH"
+    assert d["connection"]["fingerprint_verified"] is False
+    assert d["portfolio"]["realized_equity_inr"] == 250_000.0
+    assert d["portfolio"]["starting_capital_inr"] is None
+    assert d["charts_available"] == []
+
+    chart = client.get("/api/charts/RELIANCE?source=sqlite")
+    assert chart.status_code == 200
+    assert chart.json()["fingerprint_verified"] is False
+    assert chart.json()["candles"] == []
+
+
+def test_disconnected_and_mock_preview_modes(tmp_path):
+    missing_db = tmp_path / "missing.sqlite3"
+    app = create_app(db_path=str(missing_db))
+    client = TestClient(app)
+
+    # Strict sqlite mode reports disconnected without faking data
+    disc = client.get("/api/dashboard?source=sqlite")
+    assert disc.status_code == 200
+    d_json = disc.json()
+    assert d_json["connection"]["connection_status"] == "DISCONNECTED"
+    assert d_json["safety"]["is_mock"] is False
+    assert d_json["safety"]["data_source"] == "NONE"
+    assert client.get("/api/charts/RELIANCE?source=sqlite").status_code == 404
+
+    # Auto fallback / explicit mock mode clearly labels mock data
+    mock_res = client.get("/api/dashboard?source=mock")
+    assert mock_res.status_code == 200
+    m = mock_res.json()
+    assert m["safety"]["is_mock"] is True
+    assert m["safety"]["data_source"] == "MOCK_PREVIEW"
+    assert m["safety"]["execution_mode"] == "PAPER_TRADING_MOCK_PREVIEW"
+    assert "MOCK" in m["safety"]["mode_label"]
+    assert all(t["is_mock"] is True for t in m["trade_history"])
+    assert all(p["is_mock"] is True for p in m["active_positions"])
+    assert all(o["is_mock"] is True for o in m["pending_orders"])
+
+    mock_chart = client.get("/api/charts/RELIANCE?source=mock")
+    assert mock_chart.status_code == 200
+    assert mock_chart.json()["safety"]["is_mock"] is True
+    assert len(mock_chart.json()["candles"]) == 110
+
+
+def test_kill_switch_frozen_state_surfaced_from_checkpoint(tmp_path):
+    db = tmp_path / "frozen.sqlite3"
+    rt = PaperReplayRuntime(db, equity=100_000.0, seed=42, bars=150)
+    rt.close()
+
+    # Simulate an existing checkpoint where kill switch froze the strategy
+    conn = sqlite3.connect(db)
+    row = conn.execute("SELECT state FROM checkpoint WHERE id=1").fetchone()
+    state = json.loads(row[0])
+    state["current_equity"] = 93_500.0
+    state["risk"]["monthly_hwm"] = 100_000.0
+    state["risk"]["intraday_hwm"] = 100_000.0
+    state["risk"]["is_session_halted"] = True
+    state["risk"]["is_strategy_frozen"] = True
+    conn.execute("UPDATE checkpoint SET state=? WHERE id=1", (json.dumps(state),))
+    conn.commit()
+    conn.close()
+
+    app = create_app(db_path=str(db), equity=100_000.0, seed=42, bars=150)
+    client = TestClient(app)
+
+    ks = client.get("/api/kill-switch?source=sqlite").json()
+    assert ks["status_label"] == "STRATEGY_FROZEN"
+    assert ks["is_strategy_frozen"] is True
+    assert ks["is_session_halted"] is True
+    assert ks["monthly_drawdown_pct"] >= 6.0
+
+    logs = client.get("/api/logs?source=sqlite&category=KILL_SWITCH").json()
+    assert len(logs["logs"]) == 1
+    assert logs["logs"][0]["severity"] == "CRITICAL"
+
+
+def test_cli_integer_equity_fingerprint_matches_dashboard_reader(tmp_path):
+    db = tmp_path / "cli_int.sqlite3"
+    # Mirrors paper_runtime.py argparse default (--equity default=100_000 int)
+    rt = PaperReplayRuntime(db, equity=100_000, seed=42, bars=150)
+    try:
+        rt.step()
+    finally:
+        rt.close()
+
+    app = create_app(db_path=str(db))
+    client = TestClient(app)
+    health = client.get("/api/health?source=sqlite").json()
+    assert health["status"] == "ok"
+    assert health["fingerprint_verified"] is True
