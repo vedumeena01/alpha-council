@@ -11,6 +11,15 @@ export type ConnectionState =
   | 'MOCK_PREVIEW'
   | 'DISCONNECTED';
 
+export type RuntimeHeartbeat = 'ACTIVE' | 'IDLE' | 'COMPLETED' | 'MOCK' | 'OFFLINE';
+
+export type MarketDataFreshness =
+  | 'SYNTHETIC_REPLAY_ACTIVE'
+  | 'SYNTHETIC_CHECKPOINT_STATIC'
+  | 'REPLAY_COMPLETED'
+  | 'MOCK_FIXTURE'
+  | 'UNAVAILABLE';
+
 export type SourceQueryMode = 'auto' | 'sqlite' | 'mock';
 
 export interface SafetyMetadata {
@@ -37,6 +46,12 @@ export interface ConnectionStatus {
   replay_cursor_index: number;
   replay_total_bars: number;
   replay_warmup_bars: number;
+  replay_completed: boolean;
+  checkpoint_revision: string | null;
+  runtime_heartbeat: RuntimeHeartbeat;
+  market_data_freshness: MarketDataFreshness;
+  checkpoint_mtime_utc: string | null;
+  checkpoint_age_seconds: number | null;
   current_session: string;
   halted_sessions: number;
   symbols: string[];
@@ -257,6 +272,8 @@ export interface SymbolChartPayload {
   bars_count: number;
   replay_cursor_index: number;
   replay_total_bars: number;
+  replay_completed: boolean;
+  checkpoint_revision: string | null;
   fingerprint_verified: boolean;
   candles: CandleBar[];
   zones: ChartZoneOverlay[];

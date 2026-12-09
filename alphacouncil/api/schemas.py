@@ -16,6 +16,14 @@ ConnectionState = Literal[
     "MOCK_PREVIEW",
     "DISCONNECTED",
 ]
+RuntimeHeartbeat = Literal["ACTIVE", "IDLE", "COMPLETED", "MOCK", "OFFLINE"]
+MarketDataFreshness = Literal[
+    "SYNTHETIC_REPLAY_ACTIVE",
+    "SYNTHETIC_CHECKPOINT_STATIC",
+    "REPLAY_COMPLETED",
+    "MOCK_FIXTURE",
+    "UNAVAILABLE",
+]
 
 
 class SafetyMetadata(BaseModel):
@@ -60,6 +68,12 @@ class ConnectionStatusResponse(BaseModel):
     replay_cursor_index: int = 0
     replay_total_bars: int = 0
     replay_warmup_bars: int = 30
+    replay_completed: bool = False
+    checkpoint_revision: Optional[str] = None
+    runtime_heartbeat: RuntimeHeartbeat = "OFFLINE"
+    market_data_freshness: MarketDataFreshness = "UNAVAILABLE"
+    checkpoint_mtime_utc: Optional[str] = None
+    checkpoint_age_seconds: Optional[float] = None
     current_session: str = "N/A"
     halted_sessions: int = 0
     symbols: List[str] = Field(default_factory=list)
@@ -316,6 +330,8 @@ class SymbolChartResponse(BaseModel):
     bars_count: int
     replay_cursor_index: int
     replay_total_bars: int
+    replay_completed: bool = False
+    checkpoint_revision: Optional[str] = None
     fingerprint_verified: bool
     candles: List[CandleBarItem] = Field(default_factory=list)
     zones: List[ChartZoneOverlay] = Field(default_factory=list)

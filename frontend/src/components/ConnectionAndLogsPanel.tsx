@@ -60,7 +60,15 @@ export function ConnectionAndLogsPanel({
   const isMock = !isStale && connection.connection_status === 'MOCK_PREVIEW';
   const badgeLabel = isStale
     ? 'RECONNECTING (STALE)'
-    : connection.connection_status;
+    : connection.replay_completed
+      ? 'CONNECTED • REPLAY COMPLETED'
+      : connection.connection_status;
+
+  const runtimeLabel = isStale ? 'OFFLINE' : connection.runtime_heartbeat;
+  const ageSuffix =
+    connection.checkpoint_age_seconds !== null
+      ? ` (DB updated ${connection.checkpoint_age_seconds.toFixed(0)}s ago)`
+      : '';
 
   return (
     <div className="grid grid-cols-1 gap-4 xl:grid-cols-12">
@@ -85,7 +93,9 @@ export function ConnectionAndLogsPanel({
             data-testid="connection-status-badge"
             className={`rounded px-2 py-0.5 font-mono text-[10px] font-bold ${
               isConnected
-                ? 'bg-emerald-500/15 text-emerald-300 ring-1 ring-emerald-500/40'
+                ? connection.replay_completed
+                  ? 'bg-sky-500/20 text-sky-300 ring-1 ring-sky-500/40'
+                  : 'bg-emerald-500/15 text-emerald-300 ring-1 ring-emerald-500/40'
                 : isMock
                   ? 'bg-amber-500/20 text-amber-300 ring-1 ring-amber-500/40'
                   : 'bg-rose-500/20 text-rose-300 ring-1 ring-rose-500/40'
@@ -98,7 +108,11 @@ export function ConnectionAndLogsPanel({
         <div className="space-y-2.5 text-xs">
           <div className="rounded-lg border border-slate-800 bg-[#090e18] p-3 font-mono">
             <div className="flex items-center justify-between text-slate-400">
-              <span>Replay Cursor Progress</span>
+              <span>
+                {connection.replay_completed
+                  ? 'Replay Status (REPLAY COMPLETED)'
+                  : 'Replay Cursor Progress'}
+              </span>
               <span className="text-cyan-300">
                 {connection.replay_cursor_index} / {connection.replay_total_bars} bars (
                 {progressPct}%)
@@ -107,7 +121,13 @@ export function ConnectionAndLogsPanel({
             <div className="mt-2 h-2 w-full overflow-hidden rounded-full bg-slate-800">
               <div
                 className={`h-full rounded-full ${
-                  isStale ? 'bg-rose-500' : isMock ? 'bg-amber-400' : 'bg-cyan-400'
+                  isStale
+                    ? 'bg-rose-500'
+                    : isMock
+                      ? 'bg-amber-400'
+                      : connection.replay_completed
+                        ? 'bg-sky-400'
+                        : 'bg-cyan-400'
                 }`}
                 style={{ width: `${progressPct}%` }}
               />
@@ -116,9 +136,9 @@ export function ConnectionAndLogsPanel({
 
           <dl className="grid grid-cols-1 gap-2 font-mono text-[11px] sm:grid-cols-2">
             <div className="rounded-lg border border-slate-800/80 bg-[#090e18] p-2.5">
-              <dt className="text-slate-500">Last Refresh &amp; Freshness</dt>
+              <dt className="text-slate-500">API Connectivity &amp; Poll Freshness</dt>
               <dd className="mt-0.5 text-slate-200">
-                {lastRefreshTimeFormatted} •{' '}
+                {isStale ? 'UNREACHABLE' : 'REACHABLE'} • {lastRefreshTimeFormatted} (
                 <span
                   className={
                     freshnessLevel === 'STALE'
@@ -129,14 +149,39 @@ export function ConnectionAndLogsPanel({
                   }
                 >
                   {freshnessLevel}
-                  {freshnessAgeSec !== null ? ` (${freshnessAgeSec}s ago)` : ''}
+                  {freshnessAgeSec !== null ? ` ${freshnessAgeSec}s` : ''}
                 </span>
+                )
               </dd>
             </div>
             <div className="rounded-lg border border-slate-800/80 bg-[#090e18] p-2.5">
-              <dt className="text-slate-500">API Round-Trip Latency</dt>
-              <dd className="mt-0.5 text-sky-300">
-                {apiLatencyMs !== null ? `${apiLatencyMs} ms` : '—'}
+              <dt className="text-slate-500">Runtime Heartbeat</dt>
+              <dd className="mt-0.5 text-slate-200">
+                <strong
+                  className={
+                    runtimeLabel === 'ACTIVE'
+                      ? 'text-emerald-300'
+                      : runtimeLabel === 'COMPLETED'
+                        ? 'text-sky-300'
+                        : runtimeLabel === 'MOCK'
+                          ? 'text-amber-300'
+                          : 'text-slate-300'
+                  }
+                >
+                  {runtimeLabel}
+                </strong>
+                <span className="text-slate-500">{ageSuffix}</span>
+              </dd>
+            </div>
+            <div className="rounded-lg border border-slate-800/80 bg-[#090e18] p-2.5">
+              <dt className="text-slate-500">Market-Data Freshness</dt>
+              <dd className="mt-0.5 text-cyan-300">{connection.market_data_freshness}</dd>
+            </div>
+            <div className="rounded-lg border border-slate-800/80 bg-[#090e18] p-2.5">
+              <dt className="text-slate-500">API Latency &amp; Revision</dt>
+              <dd className="mt-0.5 truncate text-sky-300" title={connection.checkpoint_revision ?? undefined}>
+                {apiLatencyMs !== null ? `${apiLatencyMs} ms` : '—'} •{' '}
+                {connection.checkpoint_revision ?? 'N/A'}
               </dd>
             </div>
             <div className="rounded-lg border border-slate-800/80 bg-[#090e18] p-2.5">

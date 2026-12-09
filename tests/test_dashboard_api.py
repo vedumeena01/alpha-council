@@ -146,22 +146,28 @@ def test_disconnected_and_mock_preview_modes(tmp_path):
     app = create_app(db_path=str(missing_db))
     client = TestClient(app)
 
-    # Strict sqlite mode reports disconnected without faking data
-    disc = client.get("/api/dashboard?source=sqlite")
-    assert disc.status_code == 200
-    d_json = disc.json()
-    assert d_json["connection"]["connection_status"] == "DISCONNECTED"
-    assert d_json["safety"]["is_mock"] is False
-    assert d_json["safety"]["data_source"] == "NONE"
-    assert client.get("/api/charts/RELIANCE?source=sqlite").status_code == 404
+    # Both auto and sqlite modes report DISCONNECTED without automatic mock fallback
+    for source in ("auto", "sqlite"):
+        disc = client.get(f"/api/dashboard?source={source}")
+        assert disc.status_code == 200
+        d_json = disc.json()
+        assert d_json["connection"]["connection_status"] == "DISCONNECTED"
+        assert d_json["connection"]["runtime_heartbeat"] == "OFFLINE"
+        assert d_json["connection"]["market_data_freshness"] == "UNAVAILABLE"
+        assert d_json["connection"]["replay_completed"] is False
+        assert d_json["safety"]["is_mock"] is False
+        assert d_json["safety"]["data_source"] == "NONE"
+        assert client.get(f"/api/charts/RELIANCE?source={source}").status_code == 404
 
-    # Auto fallback / explicit mock mode clearly labels mock data
+    # Mock data requires explicit source=mock selection
     mock_res = client.get("/api/dashboard?source=mock")
     assert mock_res.status_code == 200
     m = mock_res.json()
     assert m["safety"]["is_mock"] is True
     assert m["safety"]["data_source"] == "MOCK_PREVIEW"
     assert m["safety"]["execution_mode"] == "PAPER_TRADING_MOCK_PREVIEW"
+    assert m["connection"]["runtime_heartbeat"] == "MOCK"
+    assert m["connection"]["market_data_freshness"] == "MOCK_FIXTURE"
     assert "MOCK" in m["safety"]["mode_label"]
     assert all(t["is_mock"] is True for t in m["trade_history"])
     assert all(p["is_mock"] is True for p in m["active_positions"])
@@ -327,4 +333,153 @@ def test_concurrent_writer_and_api_reader_progression(tmp_path):
     assert not failures
     assert max(seen_indices) >= 35
     assert seen_indices == sorted(seen_indices)
+
+
+def test_replay_completed_heartbeat_and_market_data_freshness(tmp_path):
+    import os
+    import time
+
+    db = tmp_path / "complete.sqlite3"
+    rt = PaperReplayRuntime(db, equity=100_000.0, seed=42, bars=34)
+    try:
+        rt.step()
+        app = create_app(db_path=str(db), equity=100_000.0, seed=42, bars=34)
+        client = TestClient(app)
+
+        active_conn = client.get("/api/connection?source=sqlite").json()
+        assert active_conn["replay_completed"] is False
+        assert active_conn["runtime_heartbeat"] == "ACTIVE"
+        assert active_conn["market_data_freshness"] == "SYNTHETIC_REPLAY_ACTIVE"
+
+        # Backdate DB mtime > 15s to simulate paused/idle writer while API remains reachable
+        stale_ts = time.time() - 30.0
+        os.utime(db, (stale_ts, stale_ts))
+        idle_conn = client.get("/api/connection?source=sqlite").json()
+        assert idle_conn["connection_status"] == "CONNECTED"
+        assert idle_conn["replay_completed"] is False
+        assert idle_conn["runtime_heartbeat"] == "IDLE"
+        assert idle_conn["market_data_freshness"] == "SYNTHETIC_CHECKPOINT_STATIC"
+
+        while rt.step() is not None:
+            pass
+
+        done_conn = client.get("/api/connection?source=sqlite").json()
+        assert done_conn["replay_cursor_index"] == 34
+        assert done_conn["replay_total_bars"] == 34
+        assert done_conn["replay_completed"] is True
+        assert done_conn["runtime_heartbeat"] == "COMPLETED"
+        assert done_conn["market_data_freshness"] == "REPLAY_COMPLETED"
+    finally:
+        rt.close()
+
+
+def test_chart_revision_pinning_and_409_mismatch_on_db_update(tmp_path):
+    db = tmp_path / "revision.sqlite3"
+    rt = PaperReplayRuntime(db, equity=100_000.0, seed=42, bars=150)
+    try:
+        rt.step()
+        app = create_app(db_path=str(db), equity=100_000.0, seed=42, bars=150)
+        client = TestClient(app)
+
+        dash1 = client.get("/api/dashboard?source=sqlite").json()
+        rev1 = dash1["connection"]["checkpoint_revision"]
+        assert rev1 and rev1.startswith("idx31-")
+
+        chart1 = client.get(f"/api/charts/RELIANCE?source=sqlite&revision={rev1}")
+        assert chart1.status_code == 200
+        assert chart1.json()["checkpoint_revision"] == rev1
+
+        # Database advances between dashboard and chart call
+        rt.step()
+        mismatch = client.get(f"/api/charts/RELIANCE?source=sqlite&revision={rev1}")
+        assert mismatch.status_code == 409
+        body = mismatch.json()
+        assert body["error_type"] == "REVISION_MISMATCH"
+        assert body["expected_revision"] == rev1
+        assert body["actual_revision"].startswith("idx32-")
+        assert mismatch.headers.get("x-actual-revision") == body["actual_revision"]
+    finally:
+        rt.close()
+
+
+def test_strict_checkpoint_validation_rejects_corrupt_states(tmp_path):
+    base_db = tmp_path / "valid.sqlite3"
+    rt = PaperReplayRuntime(base_db, equity=100_000.0, seed=42, bars=150)
+    rt.step()
+    rt.close()
+
+    conn = sqlite3.connect(base_db)
+    valid_fp, valid_state_str = conn.execute(
+        "SELECT fingerprint, state FROM checkpoint WHERE id=1"
+    ).fetchone()
+    conn.close()
+    valid_state = json.loads(valid_state_str)
+
+    invalid_cases = [
+        ("bad_schema", valid_fp, json.dumps({**valid_state, "schema": 99})),
+        ("bool_schema", valid_fp, json.dumps({**valid_state, "schema": True})),
+        ("bad_mode", valid_fp, json.dumps({**valid_state, "mode": "LIVE_TRADING"})),
+        ("cursor_too_low", valid_fp, json.dumps({**valid_state, "next_index": 29})),
+        ("cursor_too_high", valid_fp, json.dumps({**valid_state, "next_index": 151})),
+        ("cursor_bool", valid_fp, json.dumps({**valid_state, "next_index": True})),
+        ("negative_equity", valid_fp, json.dumps({**valid_state, "current_equity": -100.0})),
+        ("nan_equity", valid_fp, valid_state_str.replace('"current_equity": 100000.0', '"current_equity": NaN')),
+        (
+            "bad_risk_hwm",
+            valid_fp,
+            json.dumps({**valid_state, "risk": {**valid_state["risk"], "intraday_hwm": "NaN"}}),
+        ),
+        (
+            "bad_position_shares",
+            valid_fp,
+            json.dumps(
+                {
+                    **valid_state,
+                    "active_positions": {
+                        "RELIANCE": {
+                            "trade_id": "SIM-TRD-001",
+                            "symbol": "RELIANCE",
+                            "sector": "NIFTY_ENERGY",
+                            "entry_date": "SIM-D031",
+                            "entry_price": 2500.0,
+                            "current_stop_loss": 2450.0,
+                            "initial_stop_loss": 2450.0,
+                            "target_price": 2625.0,
+                            "shares": 0,
+                            "allocated_risk_inr": 500.0,
+                            "trade_score": 7.0,
+                            "freshness_score": 3.0,
+                            "strength_score": 2.0,
+                            "base_score": 2.0,
+                            "sector_support_active": True,
+                            "entry_bar_index": 30,
+                            "is_risk_free_trailed": False,
+                        }
+                    },
+                }
+            ),
+        ),
+        ("bad_fingerprint", "not-a-sha256", valid_state_str),
+    ]
+
+    for case_name, fp_val, state_val in invalid_cases:
+        case_db = tmp_path / f"{case_name}.sqlite3"
+        c = sqlite3.connect(case_db)
+        c.execute(
+            "CREATE TABLE checkpoint (id INTEGER PRIMARY KEY CHECK(id=1), fingerprint TEXT NOT NULL, state TEXT NOT NULL)"
+        )
+        c.execute("INSERT INTO checkpoint VALUES (1, ?, ?)", (fp_val, state_val))
+        c.commit()
+        c.close()
+
+        app = create_app(db_path=str(case_db), equity=100_000.0, seed=42, bars=150)
+        client = TestClient(app, raise_server_exceptions=False)
+        resp = client.get("/api/dashboard?source=sqlite")
+        assert resp.status_code == 500, f"Case {case_name} should fail validation"
+        assert resp.json()["error_type"] == "CHECKPOINT_VALIDATION_ERROR", case_name
+
+        health = client.get("/api/health?source=sqlite")
+        assert health.status_code == 200
+        assert health.json()["status"] == "degraded"
+
 

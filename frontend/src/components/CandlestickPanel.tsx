@@ -57,20 +57,22 @@ export function CandlestickPanel({
   const [showVolume, setShowVolume] = useState(true);
   const [hoveredBar, setHoveredBar] = useState<CandleBar | null>(null);
 
+  const syncedChart = chartData?.symbol === selectedSymbol ? chartData : null;
+
   const timeToBar = useMemo(() => {
     const map = new Map<number, CandleBar>();
-    if (chartData) {
-      for (const bar of chartData.candles) {
+    if (syncedChart) {
+      for (const bar of syncedChart.candles) {
         map.set(indexToTimestamp(bar.time_index), bar);
       }
     }
     return map;
-  }, [chartData]);
+  }, [syncedChart]);
 
   timeToBarRef.current = timeToBar;
 
-  const hasCandles = Boolean(chartData && chartData.candles.length > 0);
-  const latestBar = chartData?.candles[chartData.candles.length - 1] ?? null;
+  const hasCandles = Boolean(syncedChart && syncedChart.candles.length > 0);
+  const latestBar = syncedChart?.candles[syncedChart.candles.length - 1] ?? null;
   const displayBar = hoveredBar ?? latestBar;
 
   useEffect(() => {
@@ -179,12 +181,12 @@ export function CandlestickPanel({
   useEffect(() => {
     const chart = chartRef.current;
     const candleSeries = candleSeriesRef.current;
-    if (!chart || !candleSeries || !chartData || chartData.candles.length === 0) {
+    if (!chart || !candleSeries || !syncedChart || syncedChart.candles.length === 0) {
       return;
     }
 
     candleSeries.setData(
-      chartData.candles.map((b) => ({
+      syncedChart.candles.map((b) => ({
         time: indexToTimestamp(b.time_index),
         open: b.open,
         high: b.high,
@@ -195,7 +197,7 @@ export function CandlestickPanel({
 
     if (volumeSeriesRef.current && showVolume) {
       volumeSeriesRef.current.setData(
-        chartData.candles.map((b) => ({
+        syncedChart.candles.map((b) => ({
           time: indexToTimestamp(b.time_index),
           value: b.volume,
           color:
@@ -213,8 +215,8 @@ export function CandlestickPanel({
     const createdLines: IPriceLine[] = [];
 
     if (showZones) {
-      const demandZones = chartData.zones.filter((z) => z.is_demand).slice(-3);
-      const supplyZones = chartData.zones.filter((z) => !z.is_demand).slice(-2);
+      const demandZones = syncedChart.zones.filter((z) => z.is_demand).slice(-3);
+      const supplyZones = syncedChart.zones.filter((z) => !z.is_demand).slice(-2);
       for (const dz of demandZones) {
         createdLines.push(
           candleSeries.createPriceLine({
@@ -251,8 +253,8 @@ export function CandlestickPanel({
       }
     }
 
-    if (showLevels && chartData.active_levels) {
-      const lv = chartData.active_levels;
+    if (showLevels && syncedChart.active_levels) {
+      const lv = syncedChart.active_levels;
       createdLines.push(
         candleSeries.createPriceLine({
           price: lv.entry_or_limit_price,
@@ -286,7 +288,7 @@ export function CandlestickPanel({
     }
     priceLinesRef.current = createdLines;
 
-    const markers: SeriesMarker<Time>[] = chartData.markers.map((m) => ({
+    const markers: SeriesMarker<Time>[] = syncedChart.markers.map((m) => ({
       time: indexToTimestamp(m.time_index),
       position: m.kind === 'ENTRY' ? 'belowBar' : 'aboveBar',
       color:
@@ -304,9 +306,9 @@ export function CandlestickPanel({
       chart.timeScale().fitContent();
       hasFittedRef.current = true;
     }
-  }, [chartData, showZones, showLevels, showVolume]);
+  }, [syncedChart, showZones, showLevels, showVolume]);
 
-  const isMock = chartData?.safety.is_mock ?? false;
+  const isMock = syncedChart?.safety.is_mock ?? false;
 
   return (
     <section
@@ -458,19 +460,19 @@ export function CandlestickPanel({
         </div>
       )}
 
-      {chartData && chartData.warnings.length > 0 && (
+      {syncedChart && syncedChart.warnings.length > 0 && (
         <div className="mt-3 rounded-lg border border-amber-500/30 bg-amber-950/20 px-3 py-2 text-xs text-amber-200">
-          {chartData.warnings[0]}
+          {syncedChart.warnings[0]}
         </div>
       )}
 
       <div className="relative mt-3 min-h-[360px] w-full overflow-hidden rounded-lg border border-slate-800 bg-[#090e18]">
-        {loading && !chartData && (
+        {loading && !syncedChart && (
           <div className="flex h-[360px] items-center justify-center font-mono text-xs text-slate-400">
             Loading candlestick bars...
           </div>
         )}
-        {!loading && (!chartData || chartData.candles.length === 0) && (
+        {!loading && (!syncedChart || syncedChart.candles.length === 0) && (
           <div className="flex h-[360px] items-center justify-center px-4 text-center font-mono text-xs text-slate-400">
             No verified OHLCV bars available for {selectedSymbol || 'selected symbol'}.
             Connect a matching SQLite checkpoint or switch to Mock Preview.
@@ -479,16 +481,16 @@ export function CandlestickPanel({
         <div ref={containerRef} className="w-full" />
       </div>
 
-      {chartData?.active_levels && (
+      {syncedChart?.active_levels && (
         <div className="mt-2 flex flex-wrap items-center gap-3 font-mono text-[11px] text-slate-300">
           <span className="rounded bg-sky-500/15 px-2 py-0.5 text-sky-300">
-            {chartData.active_levels.label}: {formatInr(chartData.active_levels.entry_or_limit_price)}
+            {syncedChart.active_levels.label}: {formatInr(syncedChart.active_levels.entry_or_limit_price)}
           </span>
           <span className="rounded bg-rose-500/15 px-2 py-0.5 text-rose-300">
-            Stop: {formatInr(chartData.active_levels.stop_loss)}
+            Stop: {formatInr(syncedChart.active_levels.stop_loss)}
           </span>
           <span className="rounded bg-emerald-500/15 px-2 py-0.5 text-emerald-300">
-            Target: {formatInr(chartData.active_levels.target_price)}
+            Target: {formatInr(syncedChart.active_levels.target_price)}
           </span>
         </div>
       )}

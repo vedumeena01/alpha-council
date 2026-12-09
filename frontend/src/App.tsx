@@ -1,5 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { fetchDashboardSnapshot, fetchSymbolChart } from './api/client';
+import {
+  ApiClientError,
+  fetchDashboardSnapshot,
+  fetchSymbolChart,
+} from './api/client';
 import { CandlestickPanel } from './components/CandlestickPanel';
 import { ConnectionAndLogsPanel } from './components/ConnectionAndLogsPanel';
 import { EquityCurveCard } from './components/EquityCurveCard';
@@ -20,6 +24,7 @@ import type {
 } from './types/dashboard';
 
 const POLL_INTERVAL_MS = 5000;
+const MAX_REVISION_RESYNC_ATTEMPTS = 3;
 const VALID_TABS: readonly NavTab[] = [
   'overview',
   'charts',
@@ -82,11 +87,11 @@ export function App() {
   const [apiLatencyMs, setApiLatencyMs] = useState<number | null>(null);
   const [nowMs, setNowMs] = useState(() => Date.now());
 
-  // Refs prevent overlapping polling/refresh requests & stale out-of-order overwrites.
+  // Refs eliminate overlapping polling/manual/symbol-switch races and enforce revision consistency.
   const inFlightControllerRef = useRef<AbortController | null>(null);
   const symbolAbortRef = useRef<AbortController | null>(null);
   const refreshSeqRef = useRef(0);
-  const chartSeqRef = useRef(0);
+  const chartEpochRef = useRef(0);
   const snapshotRef = useRef<DashboardSnapshot | null>(null);
   const selectedSymbolRef = useRef(selectedSymbol);
 
@@ -119,8 +124,11 @@ export function App() {
 
   const refreshAll = useCallback(
     async (reason: 'init' | 'manual' | 'poll' | 'source') => {
-      // Skip automatic poll tick if a refresh cycle is already active.
-      if (reason === 'poll' && inFlightControllerRef.current !== null) {
+      // Skip automatic poll tick if a refresh cycle or symbol-switch chart request is active.
+      if (
+        reason === 'poll' &&
+        (inFlightControllerRef.current !== null || symbolAbortRef.current !== null)
+      ) {
         return;
       }
 
@@ -136,56 +144,86 @@ export function App() {
       setLoadingDash(true);
 
       try {
-        const dashRes = await fetchDashboardSnapshot(requestedSource, controller.signal);
-        if (seq !== refreshSeqRef.current || controller.signal.aborted) {
-          return;
-        }
-
-        const prevSnap = snapshotRef.current;
-        // Never silently fall back to mock data if real SQLite data was previously active.
-        if (
-          requestedSource === 'auto' &&
-          prevSnap !== null &&
-          !prevSnap.safety.is_mock &&
-          dashRes.data.safety.is_mock
-        ) {
-          throw new Error(
-            'SQLite checkpoint became unavailable; retaining previous live data as STALE instead of switching to mock.'
-          );
-        }
-
-        const available = dashRes.data.charts_available;
-        const currentSym = selectedSymbolRef.current;
-        const targetSymbol =
-          available.length === 0
-            ? ''
-            : available.includes(currentSym)
-              ? currentSym
-              : (dashRes.data.default_chart_symbol ?? available[0] ?? currentSym);
-
-        let nextChart: SymbolChartPayload | null = null;
-        let totalLatency = dashRes.latencyMs;
+        let finalDash: DashboardSnapshot | null = null;
+        let finalChart: SymbolChartPayload | null = null;
+        let finalTargetSymbol = '';
+        let totalLatency = 0;
         let chartSyncError: string | null = null;
 
-        if (targetSymbol) {
+        for (let revAttempt = 0; revAttempt < MAX_REVISION_RESYNC_ATTEMPTS; revAttempt++) {
+          const dashRes = await fetchDashboardSnapshot(requestedSource, controller.signal);
+          if (seq !== refreshSeqRef.current || controller.signal.aborted) {
+            return;
+          }
+
+          // Strict explicit-mock boundary: never accept mock payload unless sourceMode === 'mock'.
+          if (requestedSource !== 'mock' && dashRes.data.safety.is_mock) {
+            throw new Error(
+              'Unexpected mock payload returned without explicit Mock Preview selection; retaining real state as STALE.'
+            );
+          }
+
+          const available = dashRes.data.charts_available;
+          const currentSym = selectedSymbolRef.current;
+          const targetSymbol =
+            available.length === 0
+              ? ''
+              : available.includes(currentSym)
+                ? currentSym
+                : (dashRes.data.default_chart_symbol ?? available[0] ?? currentSym);
+
+          finalDash = dashRes.data;
+          finalTargetSymbol = targetSymbol;
+          totalLatency = dashRes.latencyMs;
+          chartSyncError = null;
+
+          if (!targetSymbol) {
+            finalChart = null;
+            break;
+          }
+
+          const expectedRev = dashRes.data.connection.checkpoint_revision;
+          const epochAtChartStart = chartEpochRef.current;
           setLoadingChart(true);
           try {
             const chartRes = await fetchSymbolChart(
               targetSymbol,
               requestedSource,
-              controller.signal
+              controller.signal,
+              expectedRev
             );
-            if (seq !== refreshSeqRef.current || controller.signal.aborted) {
+            if (
+              seq !== refreshSeqRef.current ||
+              controller.signal.aborted ||
+              epochAtChartStart !== chartEpochRef.current ||
+              (available.includes(selectedSymbolRef.current) &&
+                selectedSymbolRef.current !== targetSymbol)
+            ) {
               return;
             }
-            nextChart = chartRes.data;
+            if (
+              expectedRev &&
+              chartRes.data.checkpoint_revision &&
+              chartRes.data.checkpoint_revision !== expectedRev
+            ) {
+              continue;
+            }
+            finalChart = chartRes.data;
             totalLatency += chartRes.latencyMs;
+            break;
           } catch (chartErr) {
             if ((chartErr as Error).name === 'AbortError') {
               return;
             }
+            if (chartErr instanceof ApiClientError && chartErr.status === 409) {
+              // Database updated between /api/dashboard and /api/charts/{symbol}; re-sync pair.
+              if (revAttempt < MAX_REVISION_RESYNC_ATTEMPTS - 1) {
+                continue;
+              }
+            }
             chartSyncError =
               (chartErr as Error).message || 'Failed to synchronize candlestick chart';
+            break;
           } finally {
             if (seq === refreshSeqRef.current) {
               setLoadingChart(false);
@@ -193,35 +231,35 @@ export function App() {
           }
         }
 
-        if (seq !== refreshSeqRef.current || controller.signal.aborted) {
+        if (seq !== refreshSeqRef.current || controller.signal.aborted || !finalDash) {
           return;
         }
 
-        setSnapshotState({ data: dashRes.data, source: requestedSource });
-        if (targetSymbol && targetSymbol !== currentSym) {
-          setSelectedSymbol(targetSymbol);
+        setSnapshotState({ data: finalDash, source: requestedSource });
+        if (finalTargetSymbol && finalTargetSymbol !== selectedSymbolRef.current) {
+          selectedSymbolRef.current = finalTargetSymbol;
+          setSelectedSymbol(finalTargetSymbol);
         }
 
         const completedAt = Date.now();
         setApiLatencyMs(totalLatency);
 
-        if (available.length === 0) {
+        if (finalDash.charts_available.length === 0) {
           setChartData(null);
           setChartError(null);
           setDashError(null);
           setIsStale(false);
           setLastSuccessAtMs(completedAt);
           setNowMs(completedAt);
-        } else if (nextChart !== null) {
-          setChartData(nextChart);
+        } else if (finalChart !== null && finalChart.symbol === selectedSymbolRef.current) {
+          setChartData(finalChart);
           setChartError(null);
           setDashError(null);
           setIsStale(false);
           setLastSuccessAtMs(completedAt);
           setNowMs(completedAt);
-        } else {
-          // Portfolio updated, but chart failed to sync: preserve chart if same symbol and flag STALE.
-          if (targetSymbol !== currentSym) {
+        } else if (chartSyncError) {
+          if (finalTargetSymbol !== selectedSymbolRef.current) {
             setChartData(null);
           }
           setChartError(chartSyncError);
@@ -273,23 +311,40 @@ export function App() {
 
   const handleSelectSymbol = useCallback(
     (sym: string) => {
-      setSelectedSymbol(sym);
+      const normalized = sym.toUpperCase();
+      selectedSymbolRef.current = normalized;
+      setSelectedSymbol(normalized);
+
+      // Cancel both any in-flight poll (preventing old symbol chart overwrite) and previous symbol switch.
+      chartEpochRef.current += 1;
+      const myEpoch = chartEpochRef.current;
+      refreshSeqRef.current += 1;
+      inFlightControllerRef.current?.abort();
+      inFlightControllerRef.current = null;
+      symbolAbortRef.current?.abort();
+
       const activeSnapshot = snapshotRef.current;
-      if (!activeSnapshot || !activeSnapshot.charts_available.includes(sym)) {
+      if (!activeSnapshot || !activeSnapshot.charts_available.includes(normalized)) {
+        setLoadingDash(false);
+        setLoadingChart(false);
         return;
       }
 
-      symbolAbortRef.current?.abort();
       const controller = new AbortController();
       symbolAbortRef.current = controller;
-      const chartSeq = ++chartSeqRef.current;
-
+      setLoadingDash(false);
       setLoadingChart(true);
       setChartError(null);
 
-      fetchSymbolChart(sym, sourceMode, controller.signal)
+      const pinnedRevision = activeSnapshot.connection.checkpoint_revision;
+
+      fetchSymbolChart(normalized, sourceMode, controller.signal, pinnedRevision)
         .then((res) => {
-          if (chartSeq !== chartSeqRef.current || controller.signal.aborted) {
+          if (
+            myEpoch !== chartEpochRef.current ||
+            controller.signal.aborted ||
+            selectedSymbolRef.current !== normalized
+          ) {
             return;
           }
           setChartData(res.data);
@@ -300,20 +355,32 @@ export function App() {
           if ((err as Error).name === 'AbortError') {
             return;
           }
-          if (chartSeq === chartSeqRef.current) {
-            setChartError((err as Error).message || `Failed to load chart for ${sym}`);
+          if (
+            myEpoch === chartEpochRef.current &&
+            err instanceof ApiClientError &&
+            err.status === 409
+          ) {
+            // Checkpoint advanced while switching symbol; resync dashboard + selected symbol cleanly.
+            void refreshAll('manual');
+            return;
+          }
+          if (myEpoch === chartEpochRef.current) {
+            setChartError(
+              (err as Error).message || `Failed to load chart for ${normalized}`
+            );
+            setIsStale(true);
           }
         })
         .finally(() => {
           if (symbolAbortRef.current === controller) {
             symbolAbortRef.current = null;
           }
-          if (chartSeq === chartSeqRef.current) {
+          if (myEpoch === chartEpochRef.current) {
             setLoadingChart(false);
           }
         });
     },
-    [sourceMode]
+    [sourceMode, refreshAll]
   );
 
   const snapshot = snapshotState?.data ?? null;
@@ -371,6 +438,7 @@ export function App() {
   }
 
   const isMock = snapshot.safety.is_mock;
+  const isDisconnected = snapshot.connection.connection_status === 'DISCONNECTED';
   const chartSymbols =
     snapshot.charts_available.length > 0
       ? snapshot.charts_available
@@ -416,22 +484,57 @@ export function App() {
           </div>
         )}
 
+        {isDisconnected && !isStale && (
+          <div
+            data-testid="disconnected-banner"
+            className="flex flex-col gap-3 rounded-xl border border-rose-500/40 bg-rose-950/25 px-4 py-3 text-xs text-rose-100 sm:flex-row sm:items-center sm:justify-between"
+          >
+            <div>
+              <strong className="font-mono text-rose-300">NO SQLITE CHECKPOINT CONNECTED:</strong>{' '}
+              No checkpoint database was found at{' '}
+              <code className="rounded bg-black/40 px-1.5 py-0.5 font-mono">
+                {snapshot.connection.sqlite_path}
+              </code>
+              . Automatic mock fallback is disabled — start{' '}
+              <code className="rounded bg-black/40 px-1.5 py-0.5 font-mono">
+                python -m alphacouncil.paper_runtime --db {snapshot.connection.sqlite_path}
+              </code>{' '}
+              or explicitly select Mock Preview.
+            </div>
+            <button
+              type="button"
+              onClick={() => setSourceMode('mock')}
+              className="whitespace-nowrap rounded-lg border border-amber-500/50 bg-amber-500/15 px-3 py-1.5 font-mono text-xs font-semibold text-amber-200 hover:bg-amber-500/25"
+            >
+              Switch to Mock Preview
+            </button>
+          </div>
+        )}
+
+        {snapshot.connection.replay_completed && !isStale && (
+          <div
+            data-testid="replay-completed-banner"
+            className="rounded-xl border border-sky-500/40 bg-sky-950/25 px-4 py-2.5 font-mono text-xs text-sky-100"
+          >
+            <strong className="text-sky-300">REPLAY COMPLETED:</strong> Replay cursor
+            reached {snapshot.connection.replay_cursor_index}/
+            {snapshot.connection.replay_total_bars} bars ({snapshot.connection.current_session}).
+            Paper runtime is complete and not actively trading; HTTP polling remains read-only.
+          </div>
+        )}
+
         {isMock && (
           <div
             className="rounded-xl border border-amber-500/40 bg-amber-950/25 px-4 py-3 text-xs text-amber-100"
             data-testid="mock-warning-banner"
           >
             <strong className="font-mono text-amber-300">MOCK DATA PREVIEW:</strong>{' '}
-            This view displays clearly labeled mock preview fixtures because no SQLite
-            checkpoint was selected or found at{' '}
-            <code className="rounded bg-black/40 px-1.5 py-0.5 font-mono">
-              {snapshot.connection.sqlite_path}
-            </code>
-            . Run{' '}
+            This view displays clearly labeled mock preview fixtures because Mock Preview
+            mode was explicitly selected. Run{' '}
             <code className="rounded bg-black/40 px-1.5 py-0.5 font-mono">
               python -m alphacouncil.paper_runtime --db {snapshot.connection.sqlite_path} --max-sessions 91
             </code>{' '}
-            to stream real synthetic paper-replay checkpoints.
+            and switch Source to Auto/SQLite for real synthetic paper-replay checkpoints.
           </div>
         )}
 

@@ -12,8 +12,10 @@ from fastapi.staticfiles import StaticFiles
 
 from alphacouncil.api.reader import (
     CheckpointReadError,
+    CheckpointValidationError,
     ReadOnlyCheckpointService,
     ReplayConfig,
+    RevisionMismatchError,
     SourceMode,
 )
 from alphacouncil.api.schemas import (
@@ -103,6 +105,39 @@ def create_app(
                 "read_only": True,
             },
             headers={"Cache-Control": "no-store, no-cache, must-revalidate, max-age=0"},
+        )
+
+    @application.exception_handler(CheckpointValidationError)
+    async def handle_checkpoint_validation_error(
+        _request: Request, exc: CheckpointValidationError
+    ) -> JSONResponse:
+        return JSONResponse(
+            status_code=exc.status_code,
+            content={
+                "detail": str(exc),
+                "error_type": "CHECKPOINT_VALIDATION_ERROR",
+                "read_only": True,
+            },
+            headers={"Cache-Control": "no-store, no-cache, must-revalidate, max-age=0"},
+        )
+
+    @application.exception_handler(RevisionMismatchError)
+    async def handle_revision_mismatch(
+        _request: Request, exc: RevisionMismatchError
+    ) -> JSONResponse:
+        return JSONResponse(
+            status_code=exc.status_code,
+            content={
+                "detail": str(exc),
+                "error_type": "REVISION_MISMATCH",
+                "expected_revision": exc.expected,
+                "actual_revision": exc.actual,
+                "read_only": True,
+            },
+            headers={
+                "Cache-Control": "no-store, no-cache, must-revalidate, max-age=0",
+                "X-Actual-Revision": exc.actual,
+            },
         )
 
     @application.exception_handler(sqlite3.Error)
@@ -199,9 +234,11 @@ def create_app(
         "/api/charts/{symbol}", response_model=SymbolChartResponse, tags=["Market"]
     )
     def get_symbol_chart(
-        symbol: str, source: SourceMode = Query(default="auto")
+        symbol: str,
+        source: SourceMode = Query(default="auto"),
+        revision: Optional[str] = Query(default=None),
     ) -> SymbolChartResponse:
-        chart = service.get_symbol_chart(symbol=symbol, source=source)
+        chart = service.get_symbol_chart(symbol=symbol, source=source, revision=revision)
         if chart is None:
             raise HTTPException(
                 status_code=404,

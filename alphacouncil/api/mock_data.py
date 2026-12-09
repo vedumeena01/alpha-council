@@ -6,7 +6,7 @@ checkpoint database exists in `source=auto` mode. All records carry
 """
 
 from datetime import datetime, timezone
-from typing import Dict, List
+from typing import Dict, List, Optional
 
 from alphacouncil.alpha.sector_engine import STOCK_TO_SECTOR_LOOKUP, SectorName
 from alphacouncil.alpha.zone_engine import DemandSupplyEngine, TimeframeTier
@@ -538,6 +538,12 @@ def build_mock_dashboard(sqlite_path: str) -> DashboardSnapshotResponse:
         replay_cursor_index=cursor_idx,
         replay_total_bars=110,
         replay_warmup_bars=30,
+        replay_completed=False,
+        checkpoint_revision="mock-idx110",
+        runtime_heartbeat="MOCK",
+        market_data_freshness="MOCK_FIXTURE",
+        checkpoint_mtime_utc=None,
+        checkpoint_age_seconds=None,
         current_session=current_session,
         halted_sessions=0,
         symbols=symbols,
@@ -586,6 +592,8 @@ def build_mock_chart(symbol: str, sqlite_path: str) -> SymbolChartResponse:
         trades=snapshot.trade_history,
         safety=safety,
         warnings=["MOCK DATA PREVIEW: Candlestick bars and overlays come from mock preview fixture."],
+        checkpoint_revision="mock-idx110",
+        replay_completed=False,
     )
 
 
@@ -852,6 +860,8 @@ def build_symbol_chart_payload(
     trades: List[TradeHistoryItem],
     safety: SafetyMetadata,
     warnings: List[str],
+    checkpoint_revision: Optional[str] = None,
+    replay_completed: bool = False,
 ) -> SymbolChartResponse:
     """Assembles OHLCV bars, demand/supply zones, active levels, and trade markers."""
     import numpy as np
@@ -972,6 +982,8 @@ def build_symbol_chart_payload(
         bars_count=len(candles),
         replay_cursor_index=cursor_idx,
         replay_total_bars=total_bars,
+        replay_completed=replay_completed,
+        checkpoint_revision=checkpoint_revision,
         fingerprint_verified=fingerprint_verified,
         candles=candles,
         zones=zones[-8:],

@@ -1,6 +1,7 @@
 import {
   Activity,
   AlertTriangle,
+  CheckCircle2,
   Clock,
   Database,
   Gauge,
@@ -11,7 +12,12 @@ import {
   Wifi,
   WifiOff,
 } from 'lucide-react';
-import type { ConnectionStatus, SafetyMetadata, SourceQueryMode } from '../types/dashboard';
+import type {
+  ConnectionStatus,
+  MarketDataFreshness,
+  SafetyMetadata,
+  SourceQueryMode,
+} from '../types/dashboard';
 
 export type NavTab =
   | 'overview'
@@ -50,6 +56,21 @@ const NAV_TABS: { id: NavTab; label: string }[] = [
   { id: 'logs', label: 'Logs & Connection' },
 ];
 
+function formatMarketDataTag(freshness: MarketDataFreshness): string {
+  switch (freshness) {
+    case 'SYNTHETIC_REPLAY_ACTIVE':
+      return 'DATA: SYNTHETIC ACTIVE';
+    case 'SYNTHETIC_CHECKPOINT_STATIC':
+      return 'DATA: STATIC CHECKPOINT';
+    case 'REPLAY_COMPLETED':
+      return 'DATA: REPLAY COMPLETE';
+    case 'MOCK_FIXTURE':
+      return 'DATA: MOCK FIXTURE';
+    default:
+      return 'DATA: UNAVAILABLE';
+  }
+}
+
 export function SafetyBanner({
   safety,
   connection,
@@ -69,10 +90,26 @@ export function SafetyBanner({
 }: SafetyBannerProps) {
   const isMock = safety.is_mock;
   const isDisconnected = connection.connection_status === 'DISCONNECTED' || isStale;
+  const isReplayCompleted = connection.replay_completed;
 
   const effectiveConnectionLabel = isStale
-    ? 'RECONNECTING (STALE)'
-    : connection.connection_status;
+    ? 'API: RECONNECTING (STALE)'
+    : `API: ${connection.connection_status}`;
+
+  const runtimeHeartbeat = isStale ? 'OFFLINE' : connection.runtime_heartbeat;
+  const isActivelyTrading = autoPoll && !isStale && runtimeHeartbeat === 'ACTIVE' && !isReplayCompleted;
+
+  const pollButtonLabel = !autoPoll
+    ? 'PAUSED'
+    : isReplayCompleted
+      ? 'POLL 5s (DONE)'
+      : runtimeHeartbeat === 'ACTIVE'
+        ? 'LIVE 5s'
+        : runtimeHeartbeat === 'MOCK'
+          ? 'POLL 5s (MOCK)'
+          : runtimeHeartbeat === 'IDLE'
+            ? 'POLL 5s (IDLE)'
+            : 'POLL 5s';
 
   const freshnessBadgeStyle =
     freshnessLevel === 'STALE'
@@ -116,6 +153,17 @@ export function SafetyBanner({
               )}
               {safety.mode_label}
             </span>
+
+            {isReplayCompleted && (
+              <span
+                data-testid="replay-completed-badge"
+                className="inline-flex items-center gap-1 rounded bg-sky-500/20 px-2 py-0.5 font-mono text-[11px] font-bold text-sky-200 ring-1 ring-sky-400/50"
+              >
+                <CheckCircle2 className="h-3.5 w-3.5 text-sky-300" />
+                REPLAY COMPLETED
+              </span>
+            )}
+
             {isStale && (
               <span
                 data-testid="stale-badge"
@@ -125,13 +173,14 @@ export function SafetyBanner({
                 STALE DATA
               </span>
             )}
+
             <span className="inline-flex items-center gap-1 rounded bg-slate-900/90 px-2 py-0.5 font-mono text-[11px] text-slate-300 ring-1 ring-slate-700">
               <Lock className="h-3 w-3 text-emerald-400" />
               READ-ONLY • NO REAL-MONEY EXECUTION
             </span>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2.5 font-mono text-[11px] text-slate-300">
+          <div className="flex flex-wrap items-center gap-2 font-mono text-[11px] text-slate-300">
             <span
               data-testid="header-connection-status"
               className={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] font-bold ${
@@ -143,6 +192,7 @@ export function SafetyBanner({
                       ? 'bg-amber-500/20 text-amber-300'
                       : 'bg-rose-500/20 text-rose-300'
               }`}
+              title="HTTP API connectivity status"
             >
               {isStale || connection.connection_status === 'DISCONNECTED' ? (
                 <WifiOff className="h-3 w-3" />
@@ -153,11 +203,36 @@ export function SafetyBanner({
             </span>
 
             <span
+              data-testid="runtime-heartbeat-badge"
+              className={`rounded px-1.5 py-0.5 text-[10px] font-bold ${
+                runtimeHeartbeat === 'ACTIVE'
+                  ? 'bg-emerald-500/15 text-emerald-300'
+                  : runtimeHeartbeat === 'COMPLETED'
+                    ? 'bg-sky-500/20 text-sky-300'
+                    : runtimeHeartbeat === 'MOCK'
+                      ? 'bg-amber-500/20 text-amber-300'
+                      : 'bg-slate-800 text-slate-300'
+              }`}
+              title="Paper runtime writer activity status"
+            >
+              RT: {runtimeHeartbeat}
+            </span>
+
+            <span
               data-testid="data-freshness-badge"
               className={`rounded px-1.5 py-0.5 text-[10px] font-bold ${freshnessBadgeStyle}`}
+              title="HTTP telemetry poll freshness"
             >
               {freshnessLevel}
               {ageSuffix}
+            </span>
+
+            <span
+              data-testid="market-data-freshness-badge"
+              className="hidden rounded bg-slate-900/90 px-1.5 py-0.5 text-[10px] text-slate-300 ring-1 ring-slate-700 xl:inline"
+              title="Underlying checkpoint market-data bar status"
+            >
+              {formatMarketDataTag(connection.market_data_freshness)}
             </span>
 
             <span
@@ -256,15 +331,18 @@ export function SafetyBanner({
             <button
               type="button"
               onClick={onToggleAutoPoll}
+              data-testid="poll-toggle-button"
               className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 font-mono text-xs transition ${
-                autoPoll
+                isActivelyTrading
                   ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-300'
-                  : 'border-slate-800 bg-[#0d131f] text-slate-400 hover:text-slate-200'
+                  : autoPoll
+                    ? 'border-sky-500/30 bg-sky-500/10 text-sky-300'
+                    : 'border-slate-800 bg-[#0d131f] text-slate-400 hover:text-slate-200'
               }`}
-              title="Toggle 5s read-only telemetry polling"
+              title="Toggle 5s read-only HTTP polling (does not imply live trading)"
             >
-              <Activity className={`h-3.5 w-3.5 ${autoPoll ? 'animate-pulse' : ''}`} />
-              {autoPoll ? 'LIVE 5s' : 'PAUSED'}
+              <Activity className={`h-3.5 w-3.5 ${isActivelyTrading ? 'animate-pulse' : ''}`} />
+              {pollButtonLabel}
             </button>
 
             <button

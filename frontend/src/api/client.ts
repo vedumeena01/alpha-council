@@ -15,6 +15,7 @@ export interface ApiResult<T> {
 
 export class ApiClientError extends Error {
   readonly status?: number;
+  readonly errorType?: string;
   readonly isTimeout: boolean;
   readonly isRetryable: boolean;
   readonly isInvalidJson: boolean;
@@ -23,6 +24,7 @@ export class ApiClientError extends Error {
     message: string,
     options?: {
       status?: number;
+      errorType?: string;
       isTimeout?: boolean;
       isRetryable?: boolean;
       isInvalidJson?: boolean;
@@ -31,6 +33,7 @@ export class ApiClientError extends Error {
     super(message);
     this.name = 'ApiClientError';
     this.status = options?.status;
+    this.errorType = options?.errorType;
     this.isTimeout = options?.isTimeout ?? false;
     this.isRetryable = options?.isRetryable ?? false;
     this.isInvalidJson = options?.isInvalidJson ?? false;
@@ -97,10 +100,14 @@ async function fetchJsonOnce<T>(
 
     if (!response.ok) {
       let detail = response.statusText || `HTTP ${response.status}`;
+      let errorType: string | undefined;
       try {
-        const parsedErr = JSON.parse(rawText) as { detail?: string };
+        const parsedErr = JSON.parse(rawText) as { detail?: string; error_type?: string };
         if (parsedErr && typeof parsedErr.detail === 'string' && parsedErr.detail) {
           detail = parsedErr.detail;
+        }
+        if (parsedErr && typeof parsedErr.error_type === 'string') {
+          errorType = parsedErr.error_type;
         }
       } catch {
         if (rawText.trim()) {
@@ -111,6 +118,7 @@ async function fetchJsonOnce<T>(
         response.status >= 500 || response.status === 408 || response.status === 429;
       throw new ApiClientError(`API ${response.status}: ${detail}`, {
         status: response.status,
+        errorType,
         isRetryable,
       });
     }
@@ -188,10 +196,12 @@ export function fetchDashboardSnapshot(
 export function fetchSymbolChart(
   symbol: string,
   source: SourceQueryMode,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  revision?: string | null
 ): Promise<ApiResult<SymbolChartPayload>> {
+  const revQuery = revision ? `&revision=${encodeURIComponent(revision)}` : '';
   return fetchJsonWithRetry<SymbolChartPayload>(
-    `/api/charts/${encodeURIComponent(symbol)}?source=${encodeURIComponent(source)}`,
+    `/api/charts/${encodeURIComponent(symbol)}?source=${encodeURIComponent(source)}${revQuery}`,
     { signal }
   );
 }

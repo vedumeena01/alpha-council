@@ -2,12 +2,13 @@ name: CI
 
 on:
   push:
-    branches: [ main ]
+    branches: [ main, "v2/**" ]
   pull_request:
-    branches: [ main ]
+    branches: [ main, "v2/**" ]
 
 jobs:
   test:
+    name: Backend Lint & Pytest
     runs-on: ubuntu-latest
     strategy:
       matrix:
@@ -34,3 +35,29 @@ jobs:
       - name: Run test suite with pytest
         run: |
           pytest -v --cov=alphacouncil
+
+  frontend:
+    name: Frontend Typecheck, Vitest & Build
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: frontend
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Install frontend dependencies
+        run: npm ci
+
+      - name: Run Vitest unit tests
+        run: npm test
+
+      - name: Typecheck and build production bundle
+        run: npm run build

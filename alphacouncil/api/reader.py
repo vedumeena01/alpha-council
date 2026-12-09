@@ -8,11 +8,12 @@ from datetime import datetime, timezone
 from functools import lru_cache
 import hashlib
 import json
+import math
 import os
 from pathlib import Path
 import sqlite3
 import time
-from typing import Dict, List, Literal, Optional, Tuple
+from typing import Any, Dict, List, Literal, Optional, Tuple
 
 from alphacouncil.alpha.sector_engine import STOCK_TO_SECTOR_LOOKUP, SectorName
 from alphacouncil.api.mock_data import (
@@ -120,16 +121,257 @@ class CheckpointReadError(RuntimeError):
         self.status_code = status_code
 
 
-def _read_sqlite_checkpoint(db_path: Path) -> Tuple[Optional[str], Optional[dict], List[str]]:
+class CheckpointValidationError(ValueError):
+    """Raised when checkpoint schema, mode, cursor bounds, or numeric fields are invalid."""
+
+    def __init__(self, message: str, status_code: int = 500):
+        super().__init__(message)
+        self.status_code = status_code
+
+
+class RevisionMismatchError(RuntimeError):
+    """Raised when chart request revision disagrees with the current checkpoint revision."""
+
+    def __init__(self, expected: str, actual: str):
+        super().__init__(
+            f"Checkpoint revision mismatch: expected '{expected}', actual '{actual}'."
+        )
+        self.expected = expected
+        self.actual = actual
+        self.status_code = 409
+
+
+@dataclass(frozen=True)
+class _CheckpointReadResult:
+    fingerprint_db: Optional[str]
+    state: Optional[dict]
+    revision: Optional[str]
+    mtime_utc: Optional[str]
+    age_seconds: Optional[float]
+    warnings: List[str]
+
+
+def _reject_non_finite_json(token: str) -> Any:
+    raise ValueError(f"Non-finite JSON constant '{token}' is disallowed in checkpoint state")
+
+
+def _require_dict(obj: Any, ctx: str) -> dict:
+    if not isinstance(obj, dict):
+        raise CheckpointValidationError(f"Checkpoint validation error: '{ctx}' must be an object")
+    return obj
+
+
+def _require_str(obj: dict, key: str, ctx: str, nonempty: bool = True) -> str:
+    if key not in obj or not isinstance(obj[key], str):
+        raise CheckpointValidationError(f"Checkpoint validation error: '{ctx}.{key}' must be a string")
+    if nonempty and not obj[key].strip():
+        raise CheckpointValidationError(f"Checkpoint validation error: '{ctx}.{key}' must be non-empty")
+    return obj[key]
+
+
+def _require_bool(obj: dict, key: str, ctx: str) -> bool:
+    if key not in obj or not isinstance(obj[key], bool):
+        raise CheckpointValidationError(f"Checkpoint validation error: '{ctx}.{key}' must be a boolean")
+    return obj[key]
+
+
+def _require_int(
+    obj: dict,
+    key: str,
+    ctx: str,
+    min_val: Optional[int] = None,
+    max_val: Optional[int] = None,
+) -> int:
+    val = obj.get(key)
+    if isinstance(val, bool) or not isinstance(val, int):
+        raise CheckpointValidationError(f"Checkpoint validation error: '{ctx}.{key}' must be an integer")
+    if min_val is not None and val < min_val:
+        raise CheckpointValidationError(
+            f"Checkpoint validation error: '{ctx}.{key}' ({val}) < minimum {min_val}"
+        )
+    if max_val is not None and val > max_val:
+        raise CheckpointValidationError(
+            f"Checkpoint validation error: '{ctx}.{key}' ({val}) > maximum {max_val}"
+        )
+    return val
+
+
+def _require_finite_num(
+    obj: dict,
+    key: str,
+    ctx: str,
+    min_val: Optional[float] = None,
+    strictly_positive: bool = False,
+) -> float:
+    val = obj.get(key)
+    if isinstance(val, bool) or not isinstance(val, (int, float)):
+        raise CheckpointValidationError(
+            f"Checkpoint validation error: '{ctx}.{key}' must be a finite number"
+        )
+    fval = float(val)
+    if not math.isfinite(fval):
+        raise CheckpointValidationError(
+            f"Checkpoint validation error: '{ctx}.{key}' is non-finite ({val})"
+        )
+    if strictly_positive and fval <= 0.0:
+        raise CheckpointValidationError(
+            f"Checkpoint validation error: '{ctx}.{key}' ({fval}) must be > 0"
+        )
+    if min_val is not None and fval < min_val:
+        raise CheckpointValidationError(
+            f"Checkpoint validation error: '{ctx}.{key}' ({fval}) < minimum {min_val}"
+        )
+    return fval
+
+
+def _validate_checkpoint_payload(
+    fingerprint_db: str,
+    state: Any,
+    max_cursor_bars: Optional[int] = None,
+) -> dict:
+    """Strictly validates checkpoint fingerprint, schema, mode, cursor bounds, and numerics."""
+    if not isinstance(fingerprint_db, str) or len(fingerprint_db) != 64:
+        raise CheckpointValidationError(
+            "Checkpoint validation error: fingerprint must be a 64-char SHA-256 hex digest"
+        )
+    try:
+        int(fingerprint_db, 16)
+    except ValueError as exc:
+        raise CheckpointValidationError(
+            "Checkpoint validation error: fingerprint is not valid hexadecimal"
+        ) from exc
+
+    root = _require_dict(state, "state")
+    schema = _require_int(root, "schema", "state")
+    if schema != SCHEMA_VERSION:
+        raise CheckpointValidationError(
+            f"Checkpoint validation error: unsupported schema {schema} (expected {SCHEMA_VERSION})"
+        )
+    mode = _require_str(root, "mode", "state")
+    if mode != "SYNTHETIC_PAPER_REPLAY":
+        raise CheckpointValidationError(
+            f"Checkpoint validation error: unsupported mode '{mode}'"
+        )
+
+    upper_bound = max_cursor_bars if max_cursor_bars is not None else 999
+    _require_int(root, "next_index", "state", min_val=30, max_val=upper_bound)
+    _require_int(root, "halted_sessions", "state", min_val=0)
+    _require_int(root, "trade_counter", "state", min_val=0)
+    _require_finite_num(root, "current_equity", "state", min_val=0.0)
+    _require_finite_num(root, "peak_equity", "state", min_val=0.0)
+
+    active_positions = _require_dict(root.get("active_positions"), "state.active_positions")
+    for sym, raw_pos in active_positions.items():
+        if not isinstance(sym, str) or not sym.strip():
+            raise CheckpointValidationError("Checkpoint validation error: active_positions key must be non-empty string")
+        pos = _require_dict(raw_pos, f"active_positions[{sym}]")
+        p_ctx = f"active_positions[{sym}]"
+        _require_str(pos, "trade_id", p_ctx)
+        _require_str(pos, "symbol", p_ctx)
+        _require_str(pos, "sector", p_ctx)
+        _require_str(pos, "entry_date", p_ctx)
+        _require_finite_num(pos, "entry_price", p_ctx, strictly_positive=True)
+        _require_finite_num(pos, "current_stop_loss", p_ctx, min_val=0.0)
+        _require_finite_num(pos, "initial_stop_loss", p_ctx, min_val=0.0)
+        _require_finite_num(pos, "target_price", p_ctx, strictly_positive=True)
+        _require_int(pos, "shares", p_ctx, min_val=1)
+        _require_finite_num(pos, "allocated_risk_inr", p_ctx, min_val=0.0)
+        _require_finite_num(pos, "trade_score", p_ctx, min_val=0.0)
+        _require_finite_num(pos, "freshness_score", p_ctx, min_val=0.0)
+        _require_finite_num(pos, "strength_score", p_ctx, min_val=0.0)
+        _require_finite_num(pos, "base_score", p_ctx, min_val=0.0)
+        _require_bool(pos, "sector_support_active", p_ctx)
+        _require_int(pos, "entry_bar_index", p_ctx, min_val=0)
+        _require_bool(pos, "is_risk_free_trailed", p_ctx)
+
+    pending_orders = _require_dict(root.get("pending_orders"), "state.pending_orders")
+    for sym, raw_ord in pending_orders.items():
+        if not isinstance(sym, str) or not sym.strip():
+            raise CheckpointValidationError("Checkpoint validation error: pending_orders key must be non-empty string")
+        order = _require_dict(raw_ord, f"pending_orders[{sym}]")
+        o_ctx = f"pending_orders[{sym}]"
+        _require_str(order, "symbol", o_ctx)
+        _require_str(order, "sector", o_ctx)
+        _require_str(order, "placed_date", o_ctx)
+        _require_finite_num(order, "limit_price", o_ctx, strictly_positive=True)
+        _require_finite_num(order, "stop_loss", o_ctx, min_val=0.0)
+        _require_finite_num(order, "target_price", o_ctx, strictly_positive=True)
+        _require_int(order, "shares", o_ctx, min_val=1)
+        _require_finite_num(order, "trade_score", o_ctx, min_val=0.0)
+        _require_finite_num(order, "freshness_score", o_ctx, min_val=0.0)
+        _require_finite_num(order, "strength_score", o_ctx, min_val=0.0)
+        _require_finite_num(order, "base_score", o_ctx, min_val=0.0)
+        _require_bool(order, "sector_support_active", o_ctx)
+        _require_finite_num(order, "allocated_risk_inr", o_ctx, min_val=0.0)
+        _require_int(order, "placed_bar_idx", o_ctx, min_val=0)
+        _require_int(order, "expiry_bars", o_ctx, min_val=1)
+
+    completed_trades = root.get("completed_trades")
+    if not isinstance(completed_trades, list):
+        raise CheckpointValidationError("Checkpoint validation error: 'state.completed_trades' must be a list")
+    for idx, raw_trd in enumerate(completed_trades):
+        t_ctx = f"completed_trades[{idx}]"
+        trd = _require_dict(raw_trd, t_ctx)
+        _require_str(trd, "trade_id", t_ctx)
+        _require_str(trd, "symbol", t_ctx)
+        _require_str(trd, "sector", t_ctx)
+        _require_str(trd, "entry_date", t_ctx)
+        _require_finite_num(trd, "entry_price", t_ctx, strictly_positive=True)
+        _require_finite_num(trd, "nominal_stop_loss", t_ctx, min_val=0.0)
+        _require_finite_num(trd, "target_price", t_ctx, strictly_positive=True)
+        _require_finite_num(trd, "planned_rrr", t_ctx)
+        _require_int(trd, "shares", t_ctx, min_val=1)
+        _require_str(trd, "exit_date", t_ctx)
+        _require_finite_num(trd, "exit_price", t_ctx, min_val=0.0)
+        _require_str(trd, "exit_reason", t_ctx)
+        _require_finite_num(trd, "gross_pnl_inr", t_ctx)
+        _require_finite_num(trd, "total_friction_inr", t_ctx, min_val=0.0)
+        _require_finite_num(trd, "net_pnl_inr", t_ctx)
+        _require_finite_num(trd, "realized_rrr", t_ctx)
+        _require_finite_num(trd, "gap_slippage_inr", t_ctx)
+
+    risk = _require_dict(root.get("risk"), "state.risk")
+    _require_finite_num(risk, "intraday_hwm", "state.risk", min_val=0.0)
+    _require_finite_num(risk, "monthly_hwm", "state.risk", min_val=0.0)
+    _require_bool(risk, "is_session_halted", "state.risk")
+    _require_bool(risk, "is_strategy_frozen", "state.risk")
+    audit_log = risk.get("audit_log")
+    if not isinstance(audit_log, list):
+        raise CheckpointValidationError("Checkpoint validation error: 'state.risk.audit_log' must be a list")
+    for idx, raw_audit in enumerate(audit_log):
+        a_ctx = f"risk.audit_log[{idx}]"
+        audit = _require_dict(raw_audit, a_ctx)
+        _require_finite_num(audit, "timestamp", a_ctx, min_val=0.0)
+        _require_str(audit, "iso_time", a_ctx)
+        _require_str(audit, "action", a_ctx)
+        _require_str(audit, "authorized_by", a_ctx)
+        _require_str(audit, "reason", a_ctx)
+        _require_finite_num(audit, "current_equity", a_ctx, min_val=0.0)
+        _require_finite_num(audit, "intraday_hwm", a_ctx, min_val=0.0)
+        _require_finite_num(audit, "monthly_hwm", a_ctx, min_val=0.0)
+        _require_bool(audit, "prior_session_halted", a_ctx)
+        _require_bool(audit, "prior_strategy_frozen", a_ctx)
+
+    return root
+
+
+def _read_sqlite_checkpoint(db_path: Path) -> _CheckpointReadResult:
     """Opens SQLite in strict read-only URI mode and fetches checkpoint row id=1.
 
     Retries transient SQLite busy/lock contention during concurrent PaperReplayRuntime
     commits. Raises CheckpointReadError when the database file exists on disk but cannot
-    be safely read, preventing silent fallback to mock preview data.
+    be safely read, and CheckpointValidationError on malformed JSON or schema violations.
     """
     warnings: List[str] = []
     if not db_path.exists() or not db_path.is_file():
-        return None, None, [f"SQLite checkpoint file not found at '{db_path}'."]
+        return _CheckpointReadResult(
+            fingerprint_db=None,
+            state=None,
+            revision=None,
+            mtime_utc=None,
+            age_seconds=None,
+            warnings=[f"SQLite checkpoint file not found at '{db_path}'."],
+        )
 
     uri = f"{db_path.resolve().as_uri()}?mode=ro"
     retry_delays = (0.025, 0.05, 0.1, 0.2, 0.4)
@@ -138,6 +380,9 @@ def _read_sqlite_checkpoint(db_path: Path) -> Tuple[Optional[str], Optional[dict
     for attempt in range(len(retry_delays) + 1):
         conn: Optional[sqlite3.Connection] = None
         try:
+            stat = db_path.stat()
+            mtime_dt = datetime.fromtimestamp(stat.st_mtime, tz=timezone.utc)
+            age_sec = round(max(0.0, time.time() - stat.st_mtime), 2)
             conn = sqlite3.connect(uri, uri=True, timeout=2.0)
             conn.execute("PRAGMA query_only = ON")
             row = conn.execute(
@@ -149,11 +394,27 @@ def _read_sqlite_checkpoint(db_path: Path) -> Tuple[Optional[str], Optional[dict
                     time.sleep(retry_delays[attempt])
                     continue
                 raise CheckpointReadError(last_error)
+
             fingerprint_db = str(row[0])
-            state = json.loads(row[1])
-            if not isinstance(state, dict):
-                raise CheckpointReadError("Corrupt checkpoint JSON payload: expected object.")
-            return fingerprint_db, state, warnings
+            raw_state = row[1]
+            if not isinstance(raw_state, str):
+                raise CheckpointValidationError("Corrupt checkpoint state column: expected JSON text.")
+            state = json.loads(raw_state, parse_constant=_reject_non_finite_json)
+            validated = _validate_checkpoint_payload(fingerprint_db, state)
+            rev_hash = hashlib.sha256(
+                f"{fingerprint_db}:{raw_state}".encode("utf-8")
+            ).hexdigest()[:12]
+            revision = f"idx{validated['next_index']}-{rev_hash}"
+            return _CheckpointReadResult(
+                fingerprint_db=fingerprint_db,
+                state=validated,
+                revision=revision,
+                mtime_utc=mtime_dt.isoformat(),
+                age_seconds=age_sec,
+                warnings=warnings,
+            )
+        except CheckpointValidationError:
+            raise
         except sqlite3.OperationalError as exc:
             last_error = f"Unable to read checkpoint table in read-only mode: {exc}"
             if attempt < len(retry_delays):
@@ -161,11 +422,7 @@ def _read_sqlite_checkpoint(db_path: Path) -> Tuple[Optional[str], Optional[dict
                 continue
             raise CheckpointReadError(last_error) from exc
         except (ValueError, json.JSONDecodeError) as exc:
-            last_error = f"Corrupt checkpoint JSON payload: {exc}"
-            if attempt < len(retry_delays):
-                time.sleep(retry_delays[attempt])
-                continue
-            raise CheckpointReadError(last_error) from exc
+            raise CheckpointValidationError(f"Corrupt checkpoint JSON payload: {exc}") from exc
         finally:
             if conn is not None:
                 conn.close()
@@ -285,13 +542,11 @@ class ReadOnlyCheckpointService:
             return build_mock_dashboard(self.config.db_path)
 
         db_path = Path(self.config.db_path)
-        fingerprint_db, state, read_warnings = _read_sqlite_checkpoint(db_path)
-        if state is None or fingerprint_db is None:
-            if source == "auto":
-                return build_mock_dashboard(self.config.db_path)
-            return _disconnected_snapshot(self.config, read_warnings)
+        read_res = _read_sqlite_checkpoint(db_path)
+        if read_res.state is None or read_res.fingerprint_db is None:
+            return _disconnected_snapshot(self.config, read_res.warnings)
 
-        return self._assemble_from_checkpoint(fingerprint_db, state, read_warnings)
+        return self._assemble_from_checkpoint(read_res)
 
     def get_health(self, source: SourceMode = "auto") -> HealthResponse:
         try:
@@ -308,14 +563,14 @@ class ReadOnlyCheckpointService:
                 fingerprint_verified=snap.connection.fingerprint_verified,
                 timestamp_utc=datetime.now(timezone.utc).isoformat(),
             )
-        except CheckpointReadError:
+        except (CheckpointReadError, CheckpointValidationError):
             safety = SafetyMetadata(
                 execution_mode="DISCONNECTED",
                 data_source="NONE",
                 is_mock=False,
                 is_synthetic_replay=False,
                 is_simulation=True,
-                mode_label="CHECKPOINT BUSY / UNREADABLE • PAPER TRADING ONLY",
+                mode_label="CHECKPOINT ERROR / UNREADABLE • PAPER TRADING ONLY",
             )
             return HealthResponse(
                 status="degraded",
@@ -326,19 +581,32 @@ class ReadOnlyCheckpointService:
             )
 
     def get_symbol_chart(
-        self, symbol: str, source: SourceMode = "auto"
+        self,
+        symbol: str,
+        source: SourceMode = "auto",
+        revision: Optional[str] = None,
     ) -> Optional[SymbolChartResponse]:
         if source == "mock":
-            return build_mock_chart(symbol, self.config.db_path)
+            mock_chart = build_mock_chart(symbol, self.config.db_path)
+            if revision is not None and mock_chart.checkpoint_revision != revision:
+                raise RevisionMismatchError(
+                    expected=revision,
+                    actual=mock_chart.checkpoint_revision or "mock",
+                )
+            return mock_chart
 
         db_path = Path(self.config.db_path)
-        fingerprint_db, state, _ = _read_sqlite_checkpoint(db_path)
-        if state is None or fingerprint_db is None:
-            if source == "auto":
-                return build_mock_chart(symbol, self.config.db_path)
+        read_res = _read_sqlite_checkpoint(db_path)
+        if read_res.state is None or read_res.fingerprint_db is None:
             return None
 
-        snapshot = self._assemble_from_checkpoint(fingerprint_db, state, [])
+        if revision is not None and read_res.revision != revision:
+            raise RevisionMismatchError(
+                expected=revision,
+                actual=read_res.revision or "unknown",
+            )
+
+        snapshot = self._assemble_from_checkpoint(read_res)
         if not snapshot.connection.fingerprint_verified:
             return SymbolChartResponse(
                 symbol=symbol.upper(),
@@ -347,6 +615,8 @@ class ReadOnlyCheckpointService:
                 bars_count=0,
                 replay_cursor_index=snapshot.connection.replay_cursor_index,
                 replay_total_bars=snapshot.connection.replay_total_bars,
+                replay_completed=snapshot.connection.replay_completed,
+                checkpoint_revision=snapshot.connection.checkpoint_revision,
                 fingerprint_verified=False,
                 warnings=snapshot.connection.warnings,
                 safety=snapshot.safety,
@@ -362,7 +632,7 @@ class ReadOnlyCheckpointService:
         return build_symbol_chart_payload(
             symbol=sym,
             bars=universe_data[sym],
-            cursor_idx=int(state["next_index"]),
+            cursor_idx=int(read_res.state["next_index"]),
             total_bars=self.config.bars,
             fingerprint_verified=True,
             active_positions=snapshot.active_positions,
@@ -370,16 +640,18 @@ class ReadOnlyCheckpointService:
             trades=snapshot.trade_history,
             safety=snapshot.safety,
             warnings=[],
+            checkpoint_revision=snapshot.connection.checkpoint_revision,
+            replay_completed=snapshot.connection.replay_completed,
         )
 
     def _assemble_from_checkpoint(
         self,
-        fingerprint_db: str,
-        state: dict,
-        initial_warnings: List[str],
+        read_res: _CheckpointReadResult,
     ) -> DashboardSnapshotResponse:
         now_iso = datetime.now(timezone.utc).isoformat()
-        warnings = list(initial_warnings)
+        warnings = list(read_res.warnings)
+        fingerprint_db = read_res.fingerprint_db or ""
+        state = read_res.state or {}
 
         candidate_fps, universe_data = _cached_universe_and_fingerprint(
             self.config.equity, self.config.seed, self.config.bars, self.config.symbols
@@ -387,12 +659,17 @@ class ReadOnlyCheckpointService:
         fingerprint_verified = fingerprint_db in candidate_fps
         expected_fp = fingerprint_db if fingerprint_verified else candidate_fps[0]
 
-        next_index = int(state.get("next_index", 0))
-        halted_sessions = int(state.get("halted_sessions", 0))
-        realized_equity = float(state.get("current_equity", 0.0))
-        peak_equity = float(state.get("peak_equity", realized_equity))
-        schema_version = int(state.get("schema", SCHEMA_VERSION))
-        raw_mode = str(state.get("mode", "SYNTHETIC_PAPER_REPLAY"))
+        if fingerprint_verified:
+            _validate_checkpoint_payload(
+                fingerprint_db, state, max_cursor_bars=self.config.bars
+            )
+
+        next_index = int(state["next_index"])
+        halted_sessions = int(state["halted_sessions"])
+        realized_equity = float(state["current_equity"])
+        peak_equity = float(state["peak_equity"])
+        schema_version = int(state["schema"])
+        raw_mode = str(state["mode"])
 
         if not fingerprint_verified:
             warnings.append(
@@ -732,6 +1009,21 @@ class ReadOnlyCheckpointService:
             | {o.symbol for o in pending_orders}
             | {t.symbol for t in trades}
         )
+        total_bars = self.config.bars if fingerprint_verified else next_index
+        replay_completed = fingerprint_verified and next_index >= self.config.bars
+        if not fingerprint_verified:
+            runtime_heartbeat = "IDLE"
+            market_data_freshness = "UNAVAILABLE"
+        elif replay_completed:
+            runtime_heartbeat = "COMPLETED"
+            market_data_freshness = "REPLAY_COMPLETED"
+        elif read_res.age_seconds is not None and read_res.age_seconds <= 15.0:
+            runtime_heartbeat = "ACTIVE"
+            market_data_freshness = "SYNTHETIC_REPLAY_ACTIVE"
+        else:
+            runtime_heartbeat = "IDLE"
+            market_data_freshness = "SYNTHETIC_CHECKPOINT_STATIC"
+
         connection = ConnectionStatusResponse(
             connection_status=(
                 "CONNECTED" if fingerprint_verified else "DEGRADED_CONFIG_MISMATCH"
@@ -744,8 +1036,14 @@ class ReadOnlyCheckpointService:
             fingerprint_expected=expected_fp,
             fingerprint_verified=fingerprint_verified,
             replay_cursor_index=next_index,
-            replay_total_bars=self.config.bars if fingerprint_verified else next_index,
+            replay_total_bars=total_bars,
             replay_warmup_bars=30,
+            replay_completed=replay_completed,
+            checkpoint_revision=read_res.revision,
+            runtime_heartbeat=runtime_heartbeat,
+            market_data_freshness=market_data_freshness,
+            checkpoint_mtime_utc=read_res.mtime_utc,
+            checkpoint_age_seconds=read_res.age_seconds,
             current_session=current_session,
             halted_sessions=halted_sessions,
             symbols=symbols_list,
