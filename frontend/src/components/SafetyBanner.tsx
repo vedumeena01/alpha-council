@@ -1,11 +1,15 @@
 import {
   Activity,
   AlertTriangle,
+  Clock,
   Database,
+  Gauge,
   Lock,
   RefreshCw,
   ShieldCheck,
   Terminal,
+  Wifi,
+  WifiOff,
 } from 'lucide-react';
 import type { ConnectionStatus, SafetyMetadata, SourceQueryMode } from '../types/dashboard';
 
@@ -16,6 +20,8 @@ export type NavTab =
   | 'history'
   | 'risk'
   | 'logs';
+
+export type FreshnessLevel = 'FRESH' | 'AGING' | 'STALE';
 
 interface SafetyBannerProps {
   safety: SafetyMetadata;
@@ -28,6 +34,11 @@ interface SafetyBannerProps {
   onToggleAutoPoll: () => void;
   onRefresh: () => void;
   isRefreshing: boolean;
+  isStale: boolean;
+  freshnessLevel: FreshnessLevel;
+  freshnessAgeSec: number | null;
+  lastRefreshTimeFormatted: string;
+  apiLatencyMs: number | null;
 }
 
 const NAV_TABS: { id: NavTab; label: string }[] = [
@@ -50,20 +61,40 @@ export function SafetyBanner({
   onToggleAutoPoll,
   onRefresh,
   isRefreshing,
+  isStale,
+  freshnessLevel,
+  freshnessAgeSec,
+  lastRefreshTimeFormatted,
+  apiLatencyMs,
 }: SafetyBannerProps) {
   const isMock = safety.is_mock;
-  const isDisconnected = connection.connection_status === 'DISCONNECTED';
+  const isDisconnected = connection.connection_status === 'DISCONNECTED' || isStale;
+
+  const effectiveConnectionLabel = isStale
+    ? 'RECONNECTING (STALE)'
+    : connection.connection_status;
+
+  const freshnessBadgeStyle =
+    freshnessLevel === 'STALE'
+      ? 'bg-rose-500/20 text-rose-300 ring-1 ring-rose-500/40'
+      : freshnessLevel === 'AGING'
+        ? 'bg-amber-500/20 text-amber-300 ring-1 ring-amber-500/40'
+        : 'bg-emerald-500/15 text-emerald-300 ring-1 ring-emerald-500/40';
+
+  const ageSuffix = freshnessAgeSec !== null ? ` (${freshnessAgeSec}s)` : '';
 
   return (
     <header className="sticky top-0 z-30 border-b border-slate-800/90 bg-[#070b12]/95 backdrop-blur-md">
       {/* Persistent safety & mode ribbon */}
       <div
         className={`border-b px-4 py-1.5 text-xs font-medium ${
-          isMock
-            ? 'border-amber-500/40 bg-amber-950/50 text-amber-200'
-            : isDisconnected
-              ? 'border-rose-500/40 bg-rose-950/50 text-rose-200'
-              : 'border-cyan-500/30 bg-cyan-950/40 text-cyan-200'
+          isStale
+            ? 'border-rose-500/50 bg-rose-950/60 text-rose-200'
+            : isMock
+              ? 'border-amber-500/40 bg-amber-950/50 text-amber-200'
+              : isDisconnected
+                ? 'border-rose-500/40 bg-rose-950/50 text-rose-200'
+                : 'border-cyan-500/30 bg-cyan-950/40 text-cyan-200'
         }`}
       >
         <div className="mx-auto flex max-w-[1600px] flex-wrap items-center justify-between gap-2">
@@ -85,18 +116,74 @@ export function SafetyBanner({
               )}
               {safety.mode_label}
             </span>
+            {isStale && (
+              <span
+                data-testid="stale-badge"
+                className="inline-flex items-center gap-1 rounded bg-rose-500/30 px-2 py-0.5 font-mono text-[11px] font-bold text-rose-100 ring-1 ring-rose-400/60"
+              >
+                <AlertTriangle className="h-3 w-3" />
+                STALE DATA
+              </span>
+            )}
             <span className="inline-flex items-center gap-1 rounded bg-slate-900/90 px-2 py-0.5 font-mono text-[11px] text-slate-300 ring-1 ring-slate-700">
               <Lock className="h-3 w-3 text-emerald-400" />
               READ-ONLY • NO REAL-MONEY EXECUTION
             </span>
           </div>
-          <div className="flex items-center gap-3 font-mono text-[11px] text-slate-300">
-            <span>
-              SESSION:{' '}
-              <strong className="text-white">{connection.current_session}</strong>
+
+          <div className="flex flex-wrap items-center gap-2.5 font-mono text-[11px] text-slate-300">
+            <span
+              data-testid="header-connection-status"
+              className={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] font-bold ${
+                isStale
+                  ? 'bg-rose-500/20 text-rose-200'
+                  : connection.connection_status === 'CONNECTED'
+                    ? 'bg-emerald-500/15 text-emerald-300'
+                    : isMock
+                      ? 'bg-amber-500/20 text-amber-300'
+                      : 'bg-rose-500/20 text-rose-300'
+              }`}
+            >
+              {isStale || connection.connection_status === 'DISCONNECTED' ? (
+                <WifiOff className="h-3 w-3" />
+              ) : (
+                <Wifi className="h-3 w-3" />
+              )}
+              {effectiveConnectionLabel}
             </span>
-            <span className="hidden sm:inline text-slate-500">|</span>
-            <span className="hidden sm:inline">
+
+            <span
+              data-testid="data-freshness-badge"
+              className={`rounded px-1.5 py-0.5 text-[10px] font-bold ${freshnessBadgeStyle}`}
+            >
+              {freshnessLevel}
+              {ageSuffix}
+            </span>
+
+            <span
+              data-testid="last-refresh-time"
+              className="inline-flex items-center gap-1 text-slate-300"
+              title="Last successful telemetry refresh time"
+            >
+              <Clock className="h-3 w-3 text-cyan-400" />
+              {lastRefreshTimeFormatted}
+            </span>
+
+            <span
+              data-testid="api-latency"
+              className="hidden items-center gap-1 text-slate-400 sm:inline-flex"
+              title="Last API round-trip latency"
+            >
+              <Gauge className="h-3 w-3 text-sky-400" />
+              {apiLatencyMs !== null ? `${apiLatencyMs} ms` : '—'}
+            </span>
+
+            <span className="hidden text-slate-600 md:inline">|</span>
+            <span className="hidden md:inline">
+              SESSION: <strong className="text-white">{connection.current_session}</strong>
+            </span>
+            <span className="hidden lg:inline text-slate-600">|</span>
+            <span className="hidden lg:inline">
               CURSOR:{' '}
               <strong className="text-cyan-300">
                 {connection.replay_cursor_index}/{connection.replay_total_bars}
@@ -183,11 +270,16 @@ export function SafetyBanner({
             <button
               type="button"
               onClick={onRefresh}
-              disabled={isRefreshing}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-[#121b2b] px-3 py-1.5 text-xs font-medium text-slate-200 transition hover:border-cyan-500/50 hover:text-white disabled:opacity-60"
+              data-testid="refresh-button"
+              title="Force refresh telemetry and candlestick chart"
+              className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium transition ${
+                isRefreshing
+                  ? 'border-cyan-500/50 bg-cyan-500/15 text-cyan-200'
+                  : 'border-slate-700 bg-[#121b2b] text-slate-200 hover:border-cyan-500/50 hover:text-white'
+              }`}
             >
               <RefreshCw className={`h-3.5 w-3.5 ${isRefreshing ? 'animate-spin' : ''}`} />
-              Refresh
+              {isRefreshing ? 'Refreshing...' : 'Refresh'}
             </button>
           </div>
         </div>

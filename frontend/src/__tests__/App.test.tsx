@@ -6,7 +6,8 @@ import type { DashboardSnapshot, SymbolChartPayload } from '../types/dashboard';
 vi.mock('lightweight-charts', () => {
   const seriesStub = {
     setData: vi.fn(),
-    createPriceLine: vi.fn(),
+    createPriceLine: vi.fn(() => ({})),
+    removePriceLine: vi.fn(),
     setMarkers: vi.fn(),
     priceScale: () => ({ applyOptions: vi.fn() }),
   };
@@ -409,8 +410,13 @@ function makeChart(): SymbolChartPayload {
 }
 
 describe('Alpha Council V2 Dashboard', () => {
+  beforeEach(() => {
+    window.history.replaceState(null, '', '/');
+  });
+
   afterEach(() => {
     vi.restoreAllMocks();
+    window.history.replaceState(null, '', '/');
   });
 
   it('renders live synthetic replay mode, filters trade history, and switches to clearly labeled mock preview', async () => {
@@ -436,6 +442,9 @@ describe('Alpha Council V2 Dashboard', () => {
 
     expect(screen.getByTestId('kill-switch-badge')).toHaveTextContent('NOMINAL');
     expect(screen.getByTestId('connection-status-badge')).toHaveTextContent('CONNECTED');
+    expect(screen.getByTestId('header-connection-status')).toHaveTextContent('CONNECTED');
+    expect(screen.getByTestId('data-freshness-badge')).toHaveTextContent('FRESH');
+    expect(screen.getByTestId('api-latency')).toHaveTextContent(/ms$/);
     expect(await screen.findByTestId('chart-ohlcv-readout')).toHaveTextContent(
       'RELIANCE • SIM-D121'
     );
@@ -461,5 +470,192 @@ describe('Alpha Council V2 Dashboard', () => {
       );
     });
     expect(screen.getByTestId('mock-warning-banner')).toBeInTheDocument();
+  });
+
+  it('manual refresh re-fetches both dashboard and chart even when cursor is unchanged and preserves UI state', async () => {
+    let dashCalls = 0;
+    let chartCalls = 0;
+
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes('/api/charts/')) {
+        chartCalls += 1;
+        const sym = url.includes('/INFY') ? 'INFY' : 'RELIANCE';
+        const chart = makeChart();
+        chart.symbol = sym;
+        return new Response(JSON.stringify(chart), { status: 200 });
+      }
+      dashCalls += 1;
+      return new Response(JSON.stringify(makeSnapshot(false)), { status: 200 });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    render(<App />);
+    await screen.findByTestId('chart-ohlcv-readout');
+
+    fireEvent.click(screen.getByRole('tab', { name: /INFY/ }));
+    await waitFor(() => {
+      expect(screen.getByTestId('chart-ohlcv-readout')).toHaveTextContent('INFY • SIM-D121');
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Charts & Signals' }));
+    fireEvent.click(screen.getByRole('button', { name: 'SQLite' }));
+
+    await waitFor(() => {
+      expect(window.location.search).toContain('source=sqlite');
+      expect(window.location.search).toContain('tab=charts');
+      expect(window.location.search).toContain('symbol=INFY');
+    });
+
+    const dashBefore = dashCalls;
+    const chartBefore = chartCalls;
+    fireEvent.click(screen.getByTestId('refresh-button'));
+
+    await waitFor(() => {
+      expect(dashCalls).toBeGreaterThan(dashBefore);
+      expect(chartCalls).toBeGreaterThan(chartBefore);
+    });
+
+    expect(screen.getByTestId('chart-ohlcv-readout')).toHaveTextContent('INFY • SIM-D121');
+    expect(window.location.search).toContain('tab=charts');
+    expect(window.location.search).toContain('source=sqlite');
+  });
+
+  it('restores tab, symbol, and source from URL after reload', async () => {
+    window.history.replaceState(null, '', '/?source=sqlite&tab=charts&symbol=INFY');
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes('/api/charts/INFY')) {
+        const chart = makeChart();
+        chart.symbol = 'INFY';
+        return new Response(JSON.stringify(chart), { status: 200 });
+      }
+      return new Response(JSON.stringify(makeSnapshot(false)), { status: 200 });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    render(<App />);
+    await waitFor(() => {
+      expect(screen.getByTestId('chart-ohlcv-readout')).toHaveTextContent('INFY • SIM-D121');
+    });
+    expect(screen.getByText(/GTF Trading Signals/i)).toBeInTheDocument();
+  });
+
+  it('marks data STALE on refresh failure, refuses silent mock fallback, and recovers on reconnect', async () => {
+    let failMode: 'none' | 'http500' | 'silentMock' | 'badJson' = 'none';
+
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (failMode === 'http500') {
+        return new Response(JSON.stringify({ detail: 'Simulated DB lock' }), { status: 500 });
+      }
+      if (failMode === 'badJson') {
+        return new Response('{broken-json', { status: 200 });
+      }
+      if (url.includes('/api/charts/')) {
+        return new Response(JSON.stringify(makeChart()), { status: 200 });
+      }
+      if (failMode === 'silentMock') {
+        return new Response(JSON.stringify(makeSnapshot(true)), { status: 200 });
+      }
+      return new Response(JSON.stringify(makeSnapshot(false)), { status: 200 });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    render(<App />);
+    await screen.findByTestId('chart-ohlcv-readout');
+    expect(screen.getByTestId('header-connection-status')).toHaveTextContent('CONNECTED');
+
+    // 1. Trigger HTTP 500 on refresh -> marks data STALE and retains real data
+    failMode = 'http500';
+    fireEvent.click(screen.getByTestId('refresh-button'));
+    await waitFor(
+      () => {
+        expect(screen.getByTestId('stale-warning-banner')).toBeInTheDocument();
+      },
+      { timeout: 5000 }
+    );
+    expect(screen.getByTestId('stale-badge')).toHaveTextContent('STALE DATA');
+    expect(screen.getByTestId('header-connection-status')).toHaveTextContent('RECONNECTING (STALE)');
+    expect(screen.getByTestId('mode-badge')).toHaveTextContent('PAPER TRADING • SYNTHETIC REPLAY');
+    expect(screen.getByText('SIM-TRD-003')).toBeInTheDocument();
+
+    // 2. Recover on reconnect
+    failMode = 'none';
+    fireEvent.click(screen.getByTestId('refresh-button'));
+    await waitFor(() => {
+      expect(screen.queryByTestId('stale-warning-banner')).not.toBeInTheDocument();
+    });
+    expect(screen.getByTestId('header-connection-status')).toHaveTextContent('CONNECTED');
+    expect(screen.getByTestId('data-freshness-badge')).toHaveTextContent('FRESH');
+
+    // 3. Guard against silent mock fallback in auto mode
+    failMode = 'silentMock';
+    fireEvent.click(screen.getByTestId('refresh-button'));
+    await waitFor(() => {
+      expect(screen.getByTestId('stale-warning-banner')).toBeInTheDocument();
+    });
+    expect(screen.getByTestId('mode-badge')).toHaveTextContent('PAPER TRADING • SYNTHETIC REPLAY');
+
+    // 4. Invalid JSON handling
+    failMode = 'badJson';
+    fireEvent.click(screen.getByTestId('refresh-button'));
+    await waitFor(
+      () => {
+        expect(screen.getByTestId('stale-warning-banner')).toHaveTextContent(/Invalid JSON/i);
+      },
+      { timeout: 5000 }
+    );
+  });
+
+  it('cancels superseded refresh requests so older slow responses cannot overwrite newer state', async () => {
+    const slowResolvers: Array<(res: Response) => void> = [];
+    let callNum = 0;
+
+    const fetchMock = vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.includes('/api/charts/')) {
+        return Promise.resolve(new Response(JSON.stringify(makeChart()), { status: 200 }));
+      }
+      callNum += 1;
+      if (callNum === 1) {
+        return Promise.resolve(new Response(JSON.stringify(makeSnapshot(false)), { status: 200 }));
+      }
+      if (callNum === 2) {
+        return new Promise<Response>((resolve, reject) => {
+          slowResolvers.push(resolve);
+          init?.signal?.addEventListener('abort', () => {
+            const err = new Error('Aborted');
+            err.name = 'AbortError';
+            reject(err);
+          });
+        });
+      }
+      const newer = makeSnapshot(false);
+      newer.connection.replay_cursor_index = 135;
+      newer.connection.current_session = 'SIM-D135';
+      return Promise.resolve(new Response(JSON.stringify(newer), { status: 200 }));
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    render(<App />);
+    await screen.findByTestId('chart-ohlcv-readout');
+
+    // Trigger slow refresh #2, then immediately supersede with faster refresh #3
+    fireEvent.click(screen.getByTestId('refresh-button'));
+    await waitFor(() => expect(callNum).toBe(2));
+
+    fireEvent.click(screen.getByTestId('refresh-button'));
+    await waitFor(() => {
+      expect(screen.getByText('SIM-D135')).toBeInTheDocument();
+    });
+
+    // Even if slow #2 tries to resolve later, UI must retain SIM-D135
+    for (const resolveSlow of slowResolvers) {
+      resolveSlow(new Response(JSON.stringify(makeSnapshot(false)), { status: 200 }));
+    }
+    await waitFor(() => {
+      expect(screen.getByText('SIM-D135')).toBeInTheDocument();
+      expect(screen.queryByText('SIM-D121')).not.toBeInTheDocument();
+    });
   });
 });

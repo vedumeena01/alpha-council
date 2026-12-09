@@ -2,14 +2,20 @@
 
 import os
 from pathlib import Path
+import sqlite3
 from typing import List, Literal, Optional, Tuple
 
-from fastapi import FastAPI, HTTPException, Query
+from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
-from alphacouncil.api.reader import ReadOnlyCheckpointService, ReplayConfig, SourceMode
+from alphacouncil.api.reader import (
+    CheckpointReadError,
+    ReadOnlyCheckpointService,
+    ReplayConfig,
+    SourceMode,
+)
 from alphacouncil.api.schemas import (
     ActivePositionItem,
     BotActivityLogsResponse,
@@ -72,6 +78,60 @@ def create_app(
         allow_methods=["GET"],
         allow_headers=["*"],
     )
+
+    @application.middleware("http")
+    async def add_no_cache_headers(request: Request, call_next):
+        response = await call_next(request)
+        path = request.url.path
+        if path.startswith("/api/") or path == "/":
+            response.headers["Cache-Control"] = (
+                "no-store, no-cache, must-revalidate, max-age=0"
+            )
+            response.headers["Pragma"] = "no-cache"
+            response.headers["Expires"] = "0"
+        return response
+
+    @application.exception_handler(CheckpointReadError)
+    async def handle_checkpoint_read_error(
+        _request: Request, exc: CheckpointReadError
+    ) -> JSONResponse:
+        return JSONResponse(
+            status_code=exc.status_code,
+            content={
+                "detail": str(exc),
+                "error_type": "CHECKPOINT_UNAVAILABLE",
+                "read_only": True,
+            },
+            headers={"Cache-Control": "no-store, no-cache, must-revalidate, max-age=0"},
+        )
+
+    @application.exception_handler(sqlite3.Error)
+    async def handle_sqlite_error(
+        _request: Request, exc: sqlite3.Error
+    ) -> JSONResponse:
+        return JSONResponse(
+            status_code=503,
+            content={
+                "detail": f"SQLite read error: {exc}",
+                "error_type": "SQLITE_ERROR",
+                "read_only": True,
+            },
+            headers={"Cache-Control": "no-store, no-cache, must-revalidate, max-age=0"},
+        )
+
+    @application.exception_handler(Exception)
+    async def handle_unexpected_error(
+        _request: Request, exc: Exception
+    ) -> JSONResponse:
+        return JSONResponse(
+            status_code=500,
+            content={
+                "detail": f"Internal read-only telemetry error: {exc}",
+                "error_type": "INTERNAL_ERROR",
+                "read_only": True,
+            },
+            headers={"Cache-Control": "no-store, no-cache, must-revalidate, max-age=0"},
+        )
 
     @application.get("/api/health", response_model=HealthResponse, tags=["System"])
     def get_health(source: SourceMode = Query(default="auto")) -> HealthResponse:

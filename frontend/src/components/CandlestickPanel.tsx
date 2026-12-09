@@ -5,6 +5,8 @@ import {
   LineStyle,
   createChart,
   type IChartApi,
+  type IPriceLine,
+  type ISeriesApi,
   type SeriesMarker,
   type Time,
   type UTCTimestamp,
@@ -20,6 +22,7 @@ interface CandlestickPanelProps {
   chartData: SymbolChartPayload | null;
   loading: boolean;
   error: string | null;
+  isStale?: boolean;
   activeSymbols: Set<string>;
   pendingSymbols: Set<string>;
 }
@@ -37,11 +40,18 @@ export function CandlestickPanel({
   chartData,
   loading,
   error,
+  isStale = false,
   activeSymbols,
   pendingSymbols,
 }: CandlestickPanelProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const chartRef = useRef<IChartApi | null>(null);
+  const candleSeriesRef = useRef<ISeriesApi<'Candlestick'> | null>(null);
+  const volumeSeriesRef = useRef<ISeriesApi<'Histogram'> | null>(null);
+  const priceLinesRef = useRef<IPriceLine[]>([]);
+  const timeToBarRef = useRef<Map<number, CandleBar>>(new Map());
+  const hasFittedRef = useRef(false);
+
   const [showZones, setShowZones] = useState(true);
   const [showLevels, setShowLevels] = useState(true);
   const [showVolume, setShowVolume] = useState(true);
@@ -57,21 +67,26 @@ export function CandlestickPanel({
     return map;
   }, [chartData]);
 
+  timeToBarRef.current = timeToBar;
+
+  const hasCandles = Boolean(chartData && chartData.candles.length > 0);
   const latestBar = chartData?.candles[chartData.candles.length - 1] ?? null;
   const displayBar = hoveredBar ?? latestBar;
 
   useEffect(() => {
     setHoveredBar(null);
-  }, [selectedSymbol, chartData?.session]);
+    hasFittedRef.current = false;
+  }, [selectedSymbol]);
 
+  // Create chart instance once per symbol/overlay configuration; avoid tearing down on 5s polls.
   useEffect(() => {
     const container = containerRef.current;
-    if (!container || !chartData || chartData.candles.length === 0) {
+    if (!container || !hasCandles) {
       return;
     }
 
     const chart = createChart(container, {
-      width: container.clientWidth,
+      width: container.clientWidth || 600,
       height: 360,
       layout: {
         background: { type: ColorType.Solid, color: '#090e18' },
@@ -94,13 +109,13 @@ export function CandlestickPanel({
       timeScale: {
         borderColor: '#1e293b',
         tickMarkFormatter: (time: Time) => {
-          const bar = typeof time === 'number' ? timeToBar.get(time) : undefined;
+          const bar = typeof time === 'number' ? timeToBarRef.current.get(time) : undefined;
           return bar ? bar.session : String(time);
         },
       },
       localization: {
         timeFormatter: (time: Time) => {
-          const bar = typeof time === 'number' ? timeToBar.get(time) : undefined;
+          const bar = typeof time === 'number' ? timeToBarRef.current.get(time) : undefined;
           return bar ? bar.session : String(time);
         },
       },
@@ -114,16 +129,7 @@ export function CandlestickPanel({
       wickUpColor: '#34d399',
       wickDownColor: '#fb7185',
     });
-
-    candleSeries.setData(
-      chartData.candles.map((b) => ({
-        time: indexToTimestamp(b.time_index),
-        open: b.open,
-        high: b.high,
-        low: b.low,
-        close: b.close,
-      }))
-    );
+    candleSeriesRef.current = candleSeries;
 
     if (showVolume) {
       const volumeSeries = chart.addHistogramSeries({
@@ -133,103 +139,17 @@ export function CandlestickPanel({
       volumeSeries.priceScale().applyOptions({
         scaleMargins: { top: 0.82, bottom: 0 },
       });
-      volumeSeries.setData(
-        chartData.candles.map((b) => ({
-          time: indexToTimestamp(b.time_index),
-          value: b.volume,
-          color:
-            b.close >= b.open
-              ? 'rgba(16, 185, 129, 0.28)'
-              : 'rgba(244, 63, 94, 0.28)',
-        }))
-      );
+      volumeSeriesRef.current = volumeSeries;
+    } else {
+      volumeSeriesRef.current = null;
     }
-
-    if (showZones) {
-      const demandZones = chartData.zones.filter((z) => z.is_demand).slice(-3);
-      const supplyZones = chartData.zones.filter((z) => !z.is_demand).slice(-2);
-      for (const dz of demandZones) {
-        candleSeries.createPriceLine({
-          price: dz.proximal_line,
-          color: '#06b6d4',
-          lineWidth: 1,
-          lineStyle: LineStyle.Dotted,
-          axisLabelVisible: true,
-          title: 'DZ Proximal',
-        });
-        candleSeries.createPriceLine({
-          price: dz.distal_line,
-          color: '#0e7490',
-          lineWidth: 1,
-          lineStyle: LineStyle.Dotted,
-          axisLabelVisible: false,
-          title: 'DZ Distal',
-        });
-      }
-      for (const sz of supplyZones) {
-        candleSeries.createPriceLine({
-          price: sz.proximal_line,
-          color: '#f59e0b',
-          lineWidth: 1,
-          lineStyle: LineStyle.Dotted,
-          axisLabelVisible: false,
-          title: 'SZ Proximal',
-        });
-      }
-    }
-
-    if (showLevels && chartData.active_levels) {
-      const lv = chartData.active_levels;
-      candleSeries.createPriceLine({
-        price: lv.entry_or_limit_price,
-        color: '#38bdf8',
-        lineWidth: 2,
-        lineStyle: LineStyle.Solid,
-        axisLabelVisible: true,
-        title: lv.kind === 'ACTIVE_POSITION' ? 'ENTRY' : 'LIMIT',
-      });
-      candleSeries.createPriceLine({
-        price: lv.stop_loss,
-        color: '#ef4444',
-        lineWidth: 2,
-        lineStyle: LineStyle.Dashed,
-        axisLabelVisible: true,
-        title: 'STOP',
-      });
-      candleSeries.createPriceLine({
-        price: lv.target_price,
-        color: '#10b981',
-        lineWidth: 2,
-        lineStyle: LineStyle.Dashed,
-        axisLabelVisible: true,
-        title: 'TARGET',
-      });
-    }
-
-    if (chartData.markers.length > 0) {
-      const markers: SeriesMarker<Time>[] = chartData.markers.map((m) => ({
-        time: indexToTimestamp(m.time_index),
-        position: m.kind === 'ENTRY' ? 'belowBar' : 'aboveBar',
-        color:
-          m.kind === 'ENTRY'
-            ? '#38bdf8'
-            : m.kind === 'EXIT_WIN'
-              ? '#10b981'
-              : '#f43f5e',
-        shape: m.kind === 'ENTRY' ? 'arrowUp' : 'arrowDown',
-        text: m.label,
-      }));
-      candleSeries.setMarkers(markers);
-    }
-
-    chart.timeScale().fitContent();
 
     chart.subscribeCrosshairMove((param) => {
       if (!param.time || typeof param.time !== 'number') {
         setHoveredBar(null);
         return;
       }
-      const match = timeToBar.get(param.time);
+      const match = timeToBarRef.current.get(param.time);
       if (match) {
         setHoveredBar(match);
       }
@@ -243,13 +163,148 @@ export function CandlestickPanel({
       }
     });
     observer.observe(container);
+    hasFittedRef.current = false;
 
     return () => {
       observer.disconnect();
+      priceLinesRef.current = [];
+      candleSeriesRef.current = null;
+      volumeSeriesRef.current = null;
       chart.remove();
       chartRef.current = null;
     };
-  }, [chartData, showZones, showLevels, showVolume, timeToBar]);
+  }, [selectedSymbol, showVolume, hasCandles]);
+
+  // Apply chart data, price lines, and markers in-place on refreshes
+  useEffect(() => {
+    const chart = chartRef.current;
+    const candleSeries = candleSeriesRef.current;
+    if (!chart || !candleSeries || !chartData || chartData.candles.length === 0) {
+      return;
+    }
+
+    candleSeries.setData(
+      chartData.candles.map((b) => ({
+        time: indexToTimestamp(b.time_index),
+        open: b.open,
+        high: b.high,
+        low: b.low,
+        close: b.close,
+      }))
+    );
+
+    if (volumeSeriesRef.current && showVolume) {
+      volumeSeriesRef.current.setData(
+        chartData.candles.map((b) => ({
+          time: indexToTimestamp(b.time_index),
+          value: b.volume,
+          color:
+            b.close >= b.open
+              ? 'rgba(16, 185, 129, 0.28)'
+              : 'rgba(244, 63, 94, 0.28)',
+        }))
+      );
+    }
+
+    // Clear previous dynamic price lines before applying latest snapshot levels
+    for (const line of priceLinesRef.current) {
+      candleSeries.removePriceLine?.(line);
+    }
+    const createdLines: IPriceLine[] = [];
+
+    if (showZones) {
+      const demandZones = chartData.zones.filter((z) => z.is_demand).slice(-3);
+      const supplyZones = chartData.zones.filter((z) => !z.is_demand).slice(-2);
+      for (const dz of demandZones) {
+        createdLines.push(
+          candleSeries.createPriceLine({
+            price: dz.proximal_line,
+            color: '#06b6d4',
+            lineWidth: 1,
+            lineStyle: LineStyle.Dotted,
+            axisLabelVisible: true,
+            title: 'DZ Proximal',
+          })
+        );
+        createdLines.push(
+          candleSeries.createPriceLine({
+            price: dz.distal_line,
+            color: '#0e7490',
+            lineWidth: 1,
+            lineStyle: LineStyle.Dotted,
+            axisLabelVisible: false,
+            title: 'DZ Distal',
+          })
+        );
+      }
+      for (const sz of supplyZones) {
+        createdLines.push(
+          candleSeries.createPriceLine({
+            price: sz.proximal_line,
+            color: '#f59e0b',
+            lineWidth: 1,
+            lineStyle: LineStyle.Dotted,
+            axisLabelVisible: false,
+            title: 'SZ Proximal',
+          })
+        );
+      }
+    }
+
+    if (showLevels && chartData.active_levels) {
+      const lv = chartData.active_levels;
+      createdLines.push(
+        candleSeries.createPriceLine({
+          price: lv.entry_or_limit_price,
+          color: '#38bdf8',
+          lineWidth: 2,
+          lineStyle: LineStyle.Solid,
+          axisLabelVisible: true,
+          title: lv.kind === 'ACTIVE_POSITION' ? 'ENTRY' : 'LIMIT',
+        })
+      );
+      createdLines.push(
+        candleSeries.createPriceLine({
+          price: lv.stop_loss,
+          color: '#ef4444',
+          lineWidth: 2,
+          lineStyle: LineStyle.Dashed,
+          axisLabelVisible: true,
+          title: 'STOP',
+        })
+      );
+      createdLines.push(
+        candleSeries.createPriceLine({
+          price: lv.target_price,
+          color: '#10b981',
+          lineWidth: 2,
+          lineStyle: LineStyle.Dashed,
+          axisLabelVisible: true,
+          title: 'TARGET',
+        })
+      );
+    }
+    priceLinesRef.current = createdLines;
+
+    const markers: SeriesMarker<Time>[] = chartData.markers.map((m) => ({
+      time: indexToTimestamp(m.time_index),
+      position: m.kind === 'ENTRY' ? 'belowBar' : 'aboveBar',
+      color:
+        m.kind === 'ENTRY'
+          ? '#38bdf8'
+          : m.kind === 'EXIT_WIN'
+            ? '#10b981'
+            : '#f43f5e',
+      shape: m.kind === 'ENTRY' ? 'arrowUp' : 'arrowDown',
+      text: m.label,
+    }));
+    candleSeries.setMarkers(markers);
+
+    if (!hasFittedRef.current) {
+      chart.timeScale().fitContent();
+      hasFittedRef.current = true;
+    }
+  }, [chartData, showZones, showLevels, showVolume]);
 
   const isMock = chartData?.safety.is_mock ?? false;
 
@@ -271,6 +326,14 @@ export function CandlestickPanel({
           >
             {isMock ? 'MOCK OHLCV PREVIEW' : 'SYNTHETIC REPLAY OHLCV'}
           </span>
+          {isStale && (
+            <span
+              className="rounded bg-rose-500/20 px-2 py-0.5 font-mono text-[10px] font-bold text-rose-300 ring-1 ring-rose-500/40"
+              data-testid="chart-stale-badge"
+            >
+              STALE CHART
+            </span>
+          )}
         </div>
 
         {/* Chart overlay toggles */}
@@ -390,8 +453,8 @@ export function CandlestickPanel({
 
       {/* Warnings or Loading or Canvas */}
       {error && (
-        <div className="mt-3 rounded-lg border border-rose-500/40 bg-rose-950/30 p-3 text-xs text-rose-200">
-          {error}
+        <div className="mt-3 rounded-lg border border-rose-500/40 bg-rose-950/30 p-3 font-mono text-xs text-rose-200">
+          Chart sync error: {error}
         </div>
       )}
 

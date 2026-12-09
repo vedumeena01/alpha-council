@@ -1,10 +1,17 @@
 import { useMemo, useState } from 'react';
 import { CheckCircle2, Database, FileText, Wifi, WifiOff } from 'lucide-react';
 import type { BotActivityLog, ConnectionStatus } from '../types/dashboard';
+import type { FreshnessLevel } from './SafetyBanner';
 
 interface ConnectionAndLogsPanelProps {
   connection: ConnectionStatus;
   logs: BotActivityLog[];
+  isStale?: boolean;
+  freshnessLevel?: FreshnessLevel;
+  freshnessAgeSec?: number | null;
+  lastRefreshTimeFormatted?: string;
+  apiLatencyMs?: number | null;
+  refreshError?: string | null;
 }
 
 const SEVERITY_STYLE: Record<BotActivityLog['severity'], string> = {
@@ -17,6 +24,12 @@ const SEVERITY_STYLE: Record<BotActivityLog['severity'], string> = {
 export function ConnectionAndLogsPanel({
   connection,
   logs,
+  isStale = false,
+  freshnessLevel = 'FRESH',
+  freshnessAgeSec = null,
+  lastRefreshTimeFormatted = '—',
+  apiLatencyMs = null,
+  refreshError = null,
 }: ConnectionAndLogsPanelProps) {
   const [categoryFilter, setCategoryFilter] = useState('ALL');
 
@@ -43,8 +56,11 @@ export function ConnectionAndLogsPanel({
         )
       : 0;
 
-  const isConnected = connection.connection_status === 'CONNECTED';
-  const isMock = connection.connection_status === 'MOCK_PREVIEW';
+  const isConnected = !isStale && connection.connection_status === 'CONNECTED';
+  const isMock = !isStale && connection.connection_status === 'MOCK_PREVIEW';
+  const badgeLabel = isStale
+    ? 'RECONNECTING (STALE)'
+    : connection.connection_status;
 
   return (
     <div className="grid grid-cols-1 gap-4 xl:grid-cols-12">
@@ -55,7 +71,7 @@ export function ConnectionAndLogsPanel({
       >
         <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2">
-            {connection.connection_status === 'DISCONNECTED' ? (
+            {isStale || connection.connection_status === 'DISCONNECTED' ? (
               <WifiOff className="h-4 w-4 text-rose-400" />
             ) : (
               <Wifi className="h-4 w-4 text-emerald-400" />
@@ -75,7 +91,7 @@ export function ConnectionAndLogsPanel({
                   : 'bg-rose-500/20 text-rose-300 ring-1 ring-rose-500/40'
             }`}
           >
-            {connection.connection_status}
+            {badgeLabel}
           </span>
         </div>
 
@@ -91,7 +107,7 @@ export function ConnectionAndLogsPanel({
             <div className="mt-2 h-2 w-full overflow-hidden rounded-full bg-slate-800">
               <div
                 className={`h-full rounded-full ${
-                  isMock ? 'bg-amber-400' : 'bg-cyan-400'
+                  isStale ? 'bg-rose-500' : isMock ? 'bg-amber-400' : 'bg-cyan-400'
                 }`}
                 style={{ width: `${progressPct}%` }}
               />
@@ -99,6 +115,30 @@ export function ConnectionAndLogsPanel({
           </div>
 
           <dl className="grid grid-cols-1 gap-2 font-mono text-[11px] sm:grid-cols-2">
+            <div className="rounded-lg border border-slate-800/80 bg-[#090e18] p-2.5">
+              <dt className="text-slate-500">Last Refresh &amp; Freshness</dt>
+              <dd className="mt-0.5 text-slate-200">
+                {lastRefreshTimeFormatted} •{' '}
+                <span
+                  className={
+                    freshnessLevel === 'STALE'
+                      ? 'text-rose-400'
+                      : freshnessLevel === 'AGING'
+                        ? 'text-amber-300'
+                        : 'text-emerald-300'
+                  }
+                >
+                  {freshnessLevel}
+                  {freshnessAgeSec !== null ? ` (${freshnessAgeSec}s ago)` : ''}
+                </span>
+              </dd>
+            </div>
+            <div className="rounded-lg border border-slate-800/80 bg-[#090e18] p-2.5">
+              <dt className="text-slate-500">API Round-Trip Latency</dt>
+              <dd className="mt-0.5 text-sky-300">
+                {apiLatencyMs !== null ? `${apiLatencyMs} ms` : '—'}
+              </dd>
+            </div>
             <div className="rounded-lg border border-slate-800/80 bg-[#090e18] p-2.5">
               <dt className="text-slate-500">SQLite Checkpoint</dt>
               <dd className="mt-0.5 truncate text-slate-200" title={connection.sqlite_path}>
@@ -128,6 +168,12 @@ export function ConnectionAndLogsPanel({
               <dd className="mt-0.5 text-emerald-300">{connection.broker_adapter_status}</dd>
             </div>
           </dl>
+
+          {refreshError && (
+            <div className="rounded-lg border border-rose-500/40 bg-rose-950/30 p-2.5 font-mono text-xs text-rose-200">
+              Latest sync error: {refreshError}
+            </div>
+          )}
 
           {connection.warnings.length > 0 && (
             <div className="rounded-lg border border-amber-500/40 bg-amber-950/20 p-2.5 text-xs text-amber-200">

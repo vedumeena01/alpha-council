@@ -219,3 +219,112 @@ def test_cli_integer_equity_fingerprint_matches_dashboard_reader(tmp_path):
     health = client.get("/api/health?source=sqlite").json()
     assert health["status"] == "ok"
     assert health["fingerprint_verified"] is True
+
+
+def test_api_responses_and_root_html_disable_caching(tmp_path):
+    db = tmp_path / "nocache.sqlite3"
+    rt = PaperReplayRuntime(db, equity=100_000.0, seed=42, bars=150)
+    rt.close()
+
+    static_dir = tmp_path / "dist"
+    static_dir.mkdir()
+    (static_dir / "index.html").write_text("<html><body>Alpha Council V2</body></html>", encoding="utf-8")
+
+    app = create_app(db_path=str(db), static_dir=static_dir)
+    client = TestClient(app)
+
+    for path in ("/", "/api/health", "/api/dashboard?source=sqlite", "/api/charts/RELIANCE?source=sqlite"):
+        resp = client.get(path)
+        assert resp.status_code == 200
+        assert "no-store" in resp.headers.get("cache-control", "")
+        assert resp.headers.get("pragma") == "no-cache"
+
+
+def test_locked_sqlite_returns_503_and_never_switches_to_mock(tmp_path):
+    db = tmp_path / "locked.sqlite3"
+    rt = PaperReplayRuntime(db, equity=100_000.0, seed=42, bars=150)
+    rt.close()
+
+    # Acquire an EXCLUSIVE SQLite lock on the checkpoint database
+    locker = sqlite3.connect(db, isolation_level=None)
+    locker.execute("BEGIN EXCLUSIVE")
+    try:
+        app = create_app(db_path=str(db))
+        client = TestClient(app, raise_server_exceptions=False)
+
+        resp = client.get("/api/dashboard?source=auto")
+        assert resp.status_code == 503
+        body = resp.json()
+        assert body["error_type"] == "CHECKPOINT_UNAVAILABLE"
+        assert body["read_only"] is True
+
+        chart_resp = client.get("/api/charts/RELIANCE?source=auto")
+        assert chart_resp.status_code == 503
+
+        health = client.get("/api/health?source=auto")
+        assert health.status_code == 200
+        assert health.json()["status"] == "degraded"
+        assert health.json()["sqlite_connected"] is False
+    finally:
+        locker.rollback()
+        locker.close()
+
+
+def test_unexpected_exception_returns_json_500(tmp_path, monkeypatch):
+    db = tmp_path / "err.sqlite3"
+    rt = PaperReplayRuntime(db, equity=100_000.0, seed=42, bars=150)
+    rt.close()
+
+    def boom(_db_path):
+        raise RuntimeError("simulated unexpected failure")
+
+    monkeypatch.setattr("alphacouncil.api.reader._read_sqlite_checkpoint", boom)
+    app = create_app(db_path=str(db))
+    client = TestClient(app, raise_server_exceptions=False)
+    resp = client.get("/api/dashboard?source=sqlite")
+    assert resp.status_code == 500
+    assert resp.json()["error_type"] == "INTERNAL_ERROR"
+
+
+def test_concurrent_writer_and_api_reader_progression(tmp_path):
+    import threading
+    import time
+
+    db = tmp_path / "concurrent_api.sqlite3"
+    rt = PaperReplayRuntime(db, equity=100_000.0, seed=42, bars=150)
+    rt.close()
+
+    app = create_app(db_path=str(db))
+    client = TestClient(app)
+    failures = []
+    seen_indices = []
+
+    def writer_loop():
+        w = PaperReplayRuntime(db, equity=100_000.0, seed=42, bars=150)
+        try:
+            for _ in range(15):
+                w.step()
+                time.sleep(0.01)
+        except Exception as exc:
+            failures.append(repr(exc))
+        finally:
+            w.close()
+
+    t = threading.Thread(target=writer_loop)
+    t.start()
+    while t.is_alive():
+        r = client.get("/api/dashboard?source=auto")
+        if r.status_code == 200:
+            payload = r.json()
+            if payload["safety"]["is_mock"]:
+                failures.append("Unexpected switch to mock data during active SQLite writes")
+            seen_indices.append(payload["connection"]["replay_cursor_index"])
+        elif r.status_code != 503:
+            failures.append(f"Unexpected status {r.status_code}")
+        time.sleep(0.015)
+    t.join()
+
+    assert not failures
+    assert max(seen_indices) >= 35
+    assert seen_indices == sorted(seen_indices)
+

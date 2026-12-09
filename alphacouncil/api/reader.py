@@ -11,6 +11,7 @@ import json
 import os
 from pathlib import Path
 import sqlite3
+import time
 from typing import Dict, List, Literal, Optional, Tuple
 
 from alphacouncil.alpha.sector_engine import STOCK_TO_SECTOR_LOOKUP, SectorName
@@ -111,31 +112,65 @@ def _cached_universe_and_fingerprint(
     return fingerprints, data
 
 
+class CheckpointReadError(RuntimeError):
+    """Raised when an existing SQLite checkpoint cannot be read cleanly."""
+
+    def __init__(self, message: str, status_code: int = 503):
+        super().__init__(message)
+        self.status_code = status_code
+
+
 def _read_sqlite_checkpoint(db_path: Path) -> Tuple[Optional[str], Optional[dict], List[str]]:
-    """Opens SQLite in strict read-only URI mode and fetches checkpoint row id=1."""
+    """Opens SQLite in strict read-only URI mode and fetches checkpoint row id=1.
+
+    Retries transient SQLite busy/lock contention during concurrent PaperReplayRuntime
+    commits. Raises CheckpointReadError when the database file exists on disk but cannot
+    be safely read, preventing silent fallback to mock preview data.
+    """
     warnings: List[str] = []
     if not db_path.exists() or not db_path.is_file():
         return None, None, [f"SQLite checkpoint file not found at '{db_path}'."]
 
     uri = f"{db_path.resolve().as_uri()}?mode=ro"
-    conn: Optional[sqlite3.Connection] = None
-    try:
-        conn = sqlite3.connect(uri, uri=True, timeout=5.0)
-        row = conn.execute(
-            "SELECT fingerprint, state FROM checkpoint WHERE id=1"
-        ).fetchone()
-        if row is None:
-            return None, None, ["SQLite database exists but checkpoint row id=1 is empty."]
-        fingerprint_db = str(row[0])
-        state = json.loads(row[1])
-        return fingerprint_db, state, warnings
-    except sqlite3.OperationalError as exc:
-        return None, None, [f"Unable to read checkpoint table in read-only mode: {exc}"]
-    except (ValueError, json.JSONDecodeError) as exc:
-        return None, None, [f"Corrupt checkpoint JSON payload: {exc}"]
-    finally:
-        if conn is not None:
-            conn.close()
+    retry_delays = (0.025, 0.05, 0.1, 0.2, 0.4)
+    last_error: Optional[str] = None
+
+    for attempt in range(len(retry_delays) + 1):
+        conn: Optional[sqlite3.Connection] = None
+        try:
+            conn = sqlite3.connect(uri, uri=True, timeout=2.0)
+            conn.execute("PRAGMA query_only = ON")
+            row = conn.execute(
+                "SELECT fingerprint, state FROM checkpoint WHERE id=1"
+            ).fetchone()
+            if row is None:
+                last_error = "SQLite database exists but checkpoint row id=1 is missing."
+                if attempt < len(retry_delays):
+                    time.sleep(retry_delays[attempt])
+                    continue
+                raise CheckpointReadError(last_error)
+            fingerprint_db = str(row[0])
+            state = json.loads(row[1])
+            if not isinstance(state, dict):
+                raise CheckpointReadError("Corrupt checkpoint JSON payload: expected object.")
+            return fingerprint_db, state, warnings
+        except sqlite3.OperationalError as exc:
+            last_error = f"Unable to read checkpoint table in read-only mode: {exc}"
+            if attempt < len(retry_delays):
+                time.sleep(retry_delays[attempt])
+                continue
+            raise CheckpointReadError(last_error) from exc
+        except (ValueError, json.JSONDecodeError) as exc:
+            last_error = f"Corrupt checkpoint JSON payload: {exc}"
+            if attempt < len(retry_delays):
+                time.sleep(retry_delays[attempt])
+                continue
+            raise CheckpointReadError(last_error) from exc
+        finally:
+            if conn is not None:
+                conn.close()
+
+    raise CheckpointReadError(last_error or "Unknown SQLite checkpoint read failure.")
 
 
 def _disconnected_snapshot(config: ReplayConfig, warnings: List[str]) -> DashboardSnapshotResponse:
@@ -259,19 +294,36 @@ class ReadOnlyCheckpointService:
         return self._assemble_from_checkpoint(fingerprint_db, state, read_warnings)
 
     def get_health(self, source: SourceMode = "auto") -> HealthResponse:
-        snap = self.get_dashboard(source=source)
-        return HealthResponse(
-            status=(
-                "ok"
-                if snap.connection.connection_status in ("CONNECTED", "MOCK_PREVIEW")
-                else "degraded"
-            ),
-            safety=snap.safety,
-            sqlite_connected=snap.connection.sqlite_exists
-            and snap.connection.connection_status != "DISCONNECTED",
-            fingerprint_verified=snap.connection.fingerprint_verified,
-            timestamp_utc=datetime.now(timezone.utc).isoformat(),
-        )
+        try:
+            snap = self.get_dashboard(source=source)
+            return HealthResponse(
+                status=(
+                    "ok"
+                    if snap.connection.connection_status in ("CONNECTED", "MOCK_PREVIEW")
+                    else "degraded"
+                ),
+                safety=snap.safety,
+                sqlite_connected=snap.connection.sqlite_exists
+                and snap.connection.connection_status != "DISCONNECTED",
+                fingerprint_verified=snap.connection.fingerprint_verified,
+                timestamp_utc=datetime.now(timezone.utc).isoformat(),
+            )
+        except CheckpointReadError:
+            safety = SafetyMetadata(
+                execution_mode="DISCONNECTED",
+                data_source="NONE",
+                is_mock=False,
+                is_synthetic_replay=False,
+                is_simulation=True,
+                mode_label="CHECKPOINT BUSY / UNREADABLE • PAPER TRADING ONLY",
+            )
+            return HealthResponse(
+                status="degraded",
+                safety=safety,
+                sqlite_connected=False,
+                fingerprint_verified=False,
+                timestamp_utc=datetime.now(timezone.utc).isoformat(),
+            )
 
     def get_symbol_chart(
         self, symbol: str, source: SourceMode = "auto"
