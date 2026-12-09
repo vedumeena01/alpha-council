@@ -6,21 +6,49 @@ from pydantic import BaseModel, Field
 
 ExecutionMode = Literal[
     "SYNTHETIC_PAPER_REPLAY",
+    "REAL_MARKET_PAPER",
     "PAPER_TRADING_MOCK_PREVIEW",
     "DISCONNECTED",
 ]
-DataSourceType = Literal["SQLITE_CHECKPOINT", "MOCK_PREVIEW", "NONE"]
+DataSourceType = Literal[
+    "SQLITE_CHECKPOINT",
+    "REAL_MARKET_PAPER_RUNTIME",
+    "MOCK_PREVIEW",
+    "NONE",
+]
 ConnectionState = Literal[
     "CONNECTED",
     "DEGRADED_CONFIG_MISMATCH",
     "MOCK_PREVIEW",
     "DISCONNECTED",
 ]
-RuntimeHeartbeat = Literal["ACTIVE", "IDLE", "COMPLETED", "MOCK", "OFFLINE"]
+CheckpointActivity = Literal[
+    "RECENTLY_UPDATED",
+    "IDLE_OR_PAUSED",
+    "COMPLETED",
+    "MOCK",
+    "UNAVAILABLE",
+]
+ProcessHeartbeatStatus = Literal[
+    "NOT_REPORTED",
+    "ALIVE",
+    "STALE",
+    "COMPLETED",
+    "OFFLINE",
+]
+ActivitySource = Literal[
+    "INFERRED_FILE_MTIME",
+    "PROCESS_HEARTBEAT",
+    "MOCK_FIXTURE",
+    "NONE",
+]
 MarketDataFreshness = Literal[
     "SYNTHETIC_REPLAY_ACTIVE",
     "SYNTHETIC_CHECKPOINT_STATIC",
     "REPLAY_COMPLETED",
+    "LIVE_FEED_FRESH",
+    "LIVE_FEED_STALE",
+    "FEED_UNAVAILABLE",
     "MOCK_FIXTURE",
     "UNAVAILABLE",
 ]
@@ -69,9 +97,16 @@ class ConnectionStatusResponse(BaseModel):
     replay_total_bars: int = 0
     replay_warmup_bars: int = 30
     replay_completed: bool = False
+    is_replay_mode: bool = True
     checkpoint_revision: Optional[str] = None
-    runtime_heartbeat: RuntimeHeartbeat = "OFFLINE"
+    checkpoint_activity: CheckpointActivity = "UNAVAILABLE"
+    checkpoint_activity_inferred: bool = True
+    activity_source: ActivitySource = "NONE"
+    process_heartbeat_status: ProcessHeartbeatStatus = "NOT_REPORTED"
+    process_heartbeat_utc: Optional[str] = None
     market_data_freshness: MarketDataFreshness = "UNAVAILABLE"
+    market_data_error: Optional[str] = None
+    last_market_tick_utc: Optional[str] = None
     checkpoint_mtime_utc: Optional[str] = None
     checkpoint_age_seconds: Optional[float] = None
     current_session: str = "N/A"
@@ -285,6 +320,7 @@ class CandleBarItem(BaseModel):
     lower_circuit: float
     atr14: float
     adv20: float
+    timestamp_utc: Optional[str] = None
 
 
 class ChartZoneOverlay(BaseModel):

@@ -60,14 +60,14 @@ export function ConnectionAndLogsPanel({
   const isMock = !isStale && connection.connection_status === 'MOCK_PREVIEW';
   const badgeLabel = isStale
     ? 'RECONNECTING (STALE)'
-    : connection.replay_completed
+    : connection.is_replay_mode && connection.replay_completed
       ? 'CONNECTED • REPLAY COMPLETED'
       : connection.connection_status;
 
-  const runtimeLabel = isStale ? 'OFFLINE' : connection.runtime_heartbeat;
+  const activityLabel = isStale ? 'UNAVAILABLE' : connection.checkpoint_activity;
   const ageSuffix =
     connection.checkpoint_age_seconds !== null
-      ? ` (DB updated ${connection.checkpoint_age_seconds.toFixed(0)}s ago)`
+      ? ` (file mtime ${connection.checkpoint_age_seconds.toFixed(0)}s ago; inferred)`
       : '';
 
   return (
@@ -109,7 +109,7 @@ export function ConnectionAndLogsPanel({
           <div className="rounded-lg border border-slate-800 bg-[#090e18] p-3 font-mono">
             <div className="flex items-center justify-between text-slate-400">
               <span>
-                {connection.replay_completed
+                {connection.is_replay_mode && connection.replay_completed
                   ? 'Replay Status (REPLAY COMPLETED)'
                   : 'Replay Cursor Progress'}
               </span>
@@ -155,22 +155,33 @@ export function ConnectionAndLogsPanel({
               </dd>
             </div>
             <div className="rounded-lg border border-slate-800/80 bg-[#090e18] p-2.5">
-              <dt className="text-slate-500">Runtime Heartbeat</dt>
+              <dt className="text-slate-500">Inferred Checkpoint Activity (mtime)</dt>
               <dd className="mt-0.5 text-slate-200">
                 <strong
                   className={
-                    runtimeLabel === 'ACTIVE'
-                      ? 'text-emerald-300'
-                      : runtimeLabel === 'COMPLETED'
+                    activityLabel === 'RECENTLY_UPDATED'
+                      ? 'text-cyan-300'
+                      : activityLabel === 'COMPLETED'
                         ? 'text-sky-300'
-                        : runtimeLabel === 'MOCK'
+                        : activityLabel === 'MOCK'
                           ? 'text-amber-300'
                           : 'text-slate-300'
                   }
                 >
-                  {runtimeLabel}
+                  {activityLabel}
                 </strong>
                 <span className="text-slate-500">{ageSuffix}</span>
+              </dd>
+            </div>
+            <div className="rounded-lg border border-slate-800/80 bg-[#090e18] p-2.5">
+              <dt className="text-slate-500">Process Heartbeat</dt>
+              <dd className="mt-0.5 text-slate-300">
+                <strong>{connection.process_heartbeat_status}</strong>
+                {connection.process_heartbeat_utc
+                  ? ` (${connection.process_heartbeat_utc})`
+                  : connection.checkpoint_activity_inferred
+                    ? ' (file mtime is inferred, not a live heartbeat)'
+                    : ''}
               </dd>
             </div>
             <div className="rounded-lg border border-slate-800/80 bg-[#090e18] p-2.5">
@@ -191,7 +202,7 @@ export function ConnectionAndLogsPanel({
                 {connection.sqlite_path}
               </dd>
             </div>
-            <div className="rounded-lg border border-slate-800/80 bg-[#090e18] p-2.5">
+            <div className="rounded-lg border border-slate-800/80 bg-[#090e18] p-2.5 sm:col-span-2">
               <dt className="text-slate-500">SHA-256 Fingerprint</dt>
               <dd className="mt-0.5 flex items-center gap-1">
                 {connection.fingerprint_verified ? (
@@ -214,9 +225,9 @@ export function ConnectionAndLogsPanel({
             </div>
           </dl>
 
-          {refreshError && (
+          {(refreshError || connection.market_data_error) && (
             <div className="rounded-lg border border-rose-500/40 bg-rose-950/30 p-2.5 font-mono text-xs text-rose-200">
-              Latest sync error: {refreshError}
+              Latest sync/feed error: {refreshError ?? connection.market_data_error}
             </div>
           )}
 

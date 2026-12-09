@@ -28,9 +28,24 @@ interface CandlestickPanelProps {
 }
 
 const BASE_EPOCH_SEC = 1704067200; // Anchor epoch mapped back to SIM-Dxxx labels
+const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 
 function indexToTimestamp(idx: number): UTCTimestamp {
   return (BASE_EPOCH_SEC + idx * 86400) as UTCTimestamp;
+}
+
+function barToChartTime(bar: CandleBar): Time {
+  if (ISO_DATE_RE.test(bar.session)) {
+    return bar.session;
+  }
+  return indexToTimestamp(bar.time_index);
+}
+
+function markerToChartTime(timeIndex: number, session: string): Time {
+  if (ISO_DATE_RE.test(session)) {
+    return session;
+  }
+  return indexToTimestamp(timeIndex);
 }
 
 export function CandlestickPanel({
@@ -49,7 +64,7 @@ export function CandlestickPanel({
   const candleSeriesRef = useRef<ISeriesApi<'Candlestick'> | null>(null);
   const volumeSeriesRef = useRef<ISeriesApi<'Histogram'> | null>(null);
   const priceLinesRef = useRef<IPriceLine[]>([]);
-  const timeToBarRef = useRef<Map<number, CandleBar>>(new Map());
+  const timeToBarRef = useRef<Map<string, CandleBar>>(new Map());
   const hasFittedRef = useRef(false);
 
   const [showZones, setShowZones] = useState(true);
@@ -60,10 +75,10 @@ export function CandlestickPanel({
   const syncedChart = chartData?.symbol === selectedSymbol ? chartData : null;
 
   const timeToBar = useMemo(() => {
-    const map = new Map<number, CandleBar>();
+    const map = new Map<string, CandleBar>();
     if (syncedChart) {
       for (const bar of syncedChart.candles) {
-        map.set(indexToTimestamp(bar.time_index), bar);
+        map.set(String(barToChartTime(bar)), bar);
       }
     }
     return map;
@@ -111,13 +126,13 @@ export function CandlestickPanel({
       timeScale: {
         borderColor: '#1e293b',
         tickMarkFormatter: (time: Time) => {
-          const bar = typeof time === 'number' ? timeToBarRef.current.get(time) : undefined;
+          const bar = timeToBarRef.current.get(String(time));
           return bar ? bar.session : String(time);
         },
       },
       localization: {
         timeFormatter: (time: Time) => {
-          const bar = typeof time === 'number' ? timeToBarRef.current.get(time) : undefined;
+          const bar = timeToBarRef.current.get(String(time));
           return bar ? bar.session : String(time);
         },
       },
@@ -147,11 +162,11 @@ export function CandlestickPanel({
     }
 
     chart.subscribeCrosshairMove((param) => {
-      if (!param.time || typeof param.time !== 'number') {
+      if (!param.time) {
         setHoveredBar(null);
         return;
       }
-      const match = timeToBarRef.current.get(param.time);
+      const match = timeToBarRef.current.get(String(param.time));
       if (match) {
         setHoveredBar(match);
       }
@@ -187,7 +202,7 @@ export function CandlestickPanel({
 
     candleSeries.setData(
       syncedChart.candles.map((b) => ({
-        time: indexToTimestamp(b.time_index),
+        time: barToChartTime(b),
         open: b.open,
         high: b.high,
         low: b.low,
@@ -198,7 +213,7 @@ export function CandlestickPanel({
     if (volumeSeriesRef.current && showVolume) {
       volumeSeriesRef.current.setData(
         syncedChart.candles.map((b) => ({
-          time: indexToTimestamp(b.time_index),
+          time: barToChartTime(b),
           value: b.volume,
           color:
             b.close >= b.open
@@ -289,7 +304,7 @@ export function CandlestickPanel({
     priceLinesRef.current = createdLines;
 
     const markers: SeriesMarker<Time>[] = syncedChart.markers.map((m) => ({
-      time: indexToTimestamp(m.time_index),
+      time: markerToChartTime(m.time_index, m.session),
       position: m.kind === 'ENTRY' ? 'belowBar' : 'aboveBar',
       color:
         m.kind === 'ENTRY'

@@ -13,6 +13,7 @@ import {
   WifiOff,
 } from 'lucide-react';
 import type {
+  CheckpointActivity,
   ConnectionStatus,
   MarketDataFreshness,
   SafetyMetadata,
@@ -59,15 +60,36 @@ const NAV_TABS: { id: NavTab; label: string }[] = [
 function formatMarketDataTag(freshness: MarketDataFreshness): string {
   switch (freshness) {
     case 'SYNTHETIC_REPLAY_ACTIVE':
-      return 'DATA: SYNTHETIC ACTIVE';
+      return 'DATA: SYNTHETIC (ACTIVE WRITES)';
     case 'SYNTHETIC_CHECKPOINT_STATIC':
-      return 'DATA: STATIC CHECKPOINT';
+      return 'DATA: SYNTHETIC (STATIC)';
     case 'REPLAY_COMPLETED':
       return 'DATA: REPLAY COMPLETE';
+    case 'LIVE_FEED_FRESH':
+      return 'DATA: LIVE NSE FEED';
+    case 'LIVE_FEED_STALE':
+      return 'DATA: FEED STALE';
+    case 'FEED_UNAVAILABLE':
+      return 'DATA: FEED UNAVAILABLE';
     case 'MOCK_FIXTURE':
       return 'DATA: MOCK FIXTURE';
     default:
       return 'DATA: UNAVAILABLE';
+  }
+}
+
+function formatCheckpointActivityBadge(activity: CheckpointActivity): string {
+  switch (activity) {
+    case 'RECENTLY_UPDATED':
+      return 'CKPT: RECENT (mtime)';
+    case 'IDLE_OR_PAUSED':
+      return 'CKPT: IDLE (mtime)';
+    case 'COMPLETED':
+      return 'CKPT: DONE';
+    case 'MOCK':
+      return 'CKPT: MOCK';
+    default:
+      return 'CKPT: UNAVAILABLE';
   }
 }
 
@@ -90,24 +112,30 @@ export function SafetyBanner({
 }: SafetyBannerProps) {
   const isMock = safety.is_mock;
   const isDisconnected = connection.connection_status === 'DISCONNECTED' || isStale;
-  const isReplayCompleted = connection.replay_completed;
+  const isReplayCompleted = connection.is_replay_mode && connection.replay_completed;
 
   const effectiveConnectionLabel = isStale
     ? 'API: RECONNECTING (STALE)'
     : `API: ${connection.connection_status}`;
 
-  const runtimeHeartbeat = isStale ? 'OFFLINE' : connection.runtime_heartbeat;
-  const isActivelyTrading = autoPoll && !isStale && runtimeHeartbeat === 'ACTIVE' && !isReplayCompleted;
+  const effectiveActivity: CheckpointActivity = isStale
+    ? 'UNAVAILABLE'
+    : connection.checkpoint_activity;
+
+  const hasDefinitiveLiveHeartbeat =
+    !isStale &&
+    connection.process_heartbeat_status === 'ALIVE' &&
+    !isReplayCompleted;
 
   const pollButtonLabel = !autoPoll
     ? 'PAUSED'
     : isReplayCompleted
       ? 'POLL 5s (DONE)'
-      : runtimeHeartbeat === 'ACTIVE'
+      : hasDefinitiveLiveHeartbeat
         ? 'LIVE 5s'
-        : runtimeHeartbeat === 'MOCK'
+        : effectiveActivity === 'MOCK'
           ? 'POLL 5s (MOCK)'
-          : runtimeHeartbeat === 'IDLE'
+          : effectiveActivity === 'IDLE_OR_PAUSED'
             ? 'POLL 5s (IDLE)'
             : 'POLL 5s';
 
@@ -203,20 +231,34 @@ export function SafetyBanner({
             </span>
 
             <span
-              data-testid="runtime-heartbeat-badge"
+              data-testid="checkpoint-activity-badge"
               className={`rounded px-1.5 py-0.5 text-[10px] font-bold ${
-                runtimeHeartbeat === 'ACTIVE'
-                  ? 'bg-emerald-500/15 text-emerald-300'
-                  : runtimeHeartbeat === 'COMPLETED'
+                effectiveActivity === 'RECENTLY_UPDATED'
+                  ? 'bg-cyan-500/15 text-cyan-300'
+                  : effectiveActivity === 'COMPLETED'
                     ? 'bg-sky-500/20 text-sky-300'
-                    : runtimeHeartbeat === 'MOCK'
+                    : effectiveActivity === 'MOCK'
                       ? 'bg-amber-500/20 text-amber-300'
                       : 'bg-slate-800 text-slate-300'
               }`}
-              title="Paper runtime writer activity status"
+              title="Inferred from SQLite checkpoint file mtime — not a definitive process heartbeat"
             >
-              RT: {runtimeHeartbeat}
+              {formatCheckpointActivityBadge(effectiveActivity)}
             </span>
+
+            {connection.process_heartbeat_status !== 'NOT_REPORTED' && (
+              <span
+                data-testid="process-heartbeat-badge"
+                className={`rounded px-1.5 py-0.5 text-[10px] font-bold ${
+                  connection.process_heartbeat_status === 'ALIVE'
+                    ? 'bg-emerald-500/15 text-emerald-300'
+                    : 'bg-slate-800 text-slate-300'
+                }`}
+                title="Definitive runtime process heartbeat"
+              >
+                PROC: {connection.process_heartbeat_status}
+              </span>
+            )}
 
             <span
               data-testid="data-freshness-badge"
@@ -230,7 +272,7 @@ export function SafetyBanner({
             <span
               data-testid="market-data-freshness-badge"
               className="hidden rounded bg-slate-900/90 px-1.5 py-0.5 text-[10px] text-slate-300 ring-1 ring-slate-700 xl:inline"
-              title="Underlying checkpoint market-data bar status"
+              title="Underlying checkpoint market-data status"
             >
               {formatMarketDataTag(connection.market_data_freshness)}
             </span>
@@ -333,7 +375,7 @@ export function SafetyBanner({
               onClick={onToggleAutoPoll}
               data-testid="poll-toggle-button"
               className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 font-mono text-xs transition ${
-                isActivelyTrading
+                hasDefinitiveLiveHeartbeat && autoPoll
                   ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-300'
                   : autoPoll
                     ? 'border-sky-500/30 bg-sky-500/10 text-sky-300'
@@ -341,7 +383,11 @@ export function SafetyBanner({
               }`}
               title="Toggle 5s read-only HTTP polling (does not imply live trading)"
             >
-              <Activity className={`h-3.5 w-3.5 ${isActivelyTrading ? 'animate-pulse' : ''}`} />
+              <Activity
+                className={`h-3.5 w-3.5 ${
+                  hasDefinitiveLiveHeartbeat && autoPoll ? 'animate-pulse' : ''
+                }`}
+              />
               {pollButtonLabel}
             </button>
 

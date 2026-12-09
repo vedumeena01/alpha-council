@@ -10,6 +10,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
+from alphacouncil.api.contracts import TelemetrySourceAdapter
 from alphacouncil.api.reader import (
     CheckpointReadError,
     CheckpointValidationError,
@@ -44,6 +45,7 @@ def create_app(
     bars: Optional[int] = None,
     symbols: Optional[Tuple[str, ...]] = None,
     static_dir: Optional[Path] = None,
+    telemetry_adapter: Optional[TelemetrySourceAdapter] = None,
 ) -> FastAPI:
     """Builds the strictly read-only FastAPI app for Alpha Council V2."""
     env_cfg = ReplayConfig.from_env()
@@ -54,7 +56,11 @@ def create_app(
         bars=bars if bars is not None else env_cfg.bars,
         symbols=tuple(symbols) if symbols is not None else env_cfg.symbols,
     )
-    service = ReadOnlyCheckpointService(config)
+    service: TelemetrySourceAdapter = (
+        telemetry_adapter
+        if telemetry_adapter is not None
+        else ReadOnlyCheckpointService(config)
+    )
 
     application = FastAPI(
         title="Alpha Council V2 Read-Only Dashboard API",

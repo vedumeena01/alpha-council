@@ -87,7 +87,7 @@ export function App() {
   const [apiLatencyMs, setApiLatencyMs] = useState<number | null>(null);
   const [nowMs, setNowMs] = useState(() => Date.now());
 
-  // Refs eliminate overlapping polling/manual/symbol-switch races and enforce revision consistency.
+  // Refs eliminate overlapping polling/manual/symbol-switch races and enforce atomic revision sync.
   const inFlightControllerRef = useRef<AbortController | null>(null);
   const symbolAbortRef = useRef<AbortController | null>(null);
   const refreshSeqRef = useRef(0);
@@ -144,11 +144,11 @@ export function App() {
       setLoadingDash(true);
 
       try {
-        let finalDash: DashboardSnapshot | null = null;
-        let finalChart: SymbolChartPayload | null = null;
-        let finalTargetSymbol = '';
+        let syncedDash: DashboardSnapshot | null = null;
+        let syncedChart: SymbolChartPayload | null = null;
+        let syncedTargetSymbol = '';
         let totalLatency = 0;
-        let chartSyncError: string | null = null;
+        let lastSyncError: string | null = null;
 
         for (let revAttempt = 0; revAttempt < MAX_REVISION_RESYNC_ATTEMPTS; revAttempt++) {
           const dashRes = await fetchDashboardSnapshot(requestedSource, controller.signal);
@@ -172,17 +172,26 @@ export function App() {
                 ? currentSym
                 : (dashRes.data.default_chart_symbol ?? available[0] ?? currentSym);
 
-          finalDash = dashRes.data;
-          finalTargetSymbol = targetSymbol;
           totalLatency = dashRes.latencyMs;
-          chartSyncError = null;
 
           if (!targetSymbol) {
-            finalChart = null;
+            // No chart required (e.g. DISCONNECTED or unverified fingerprint mismatch).
+            syncedDash = dashRes.data;
+            syncedChart = null;
+            syncedTargetSymbol = '';
+            lastSyncError = null;
             break;
           }
 
           const expectedRev = dashRes.data.connection.checkpoint_revision;
+          if (!expectedRev) {
+            lastSyncError = 'Dashboard snapshot missing checkpoint_revision for chart sync';
+            if (revAttempt < MAX_REVISION_RESYNC_ATTEMPTS - 1) {
+              continue;
+            }
+            break;
+          }
+
           const epochAtChartStart = chartEpochRef.current;
           setLoadingChart(true);
           try {
@@ -201,27 +210,39 @@ export function App() {
             ) {
               return;
             }
+
+            // Strictly reject chart responses with missing or mismatched checkpoint_revision.
             if (
-              expectedRev &&
-              chartRes.data.checkpoint_revision &&
+              !chartRes.data.checkpoint_revision ||
               chartRes.data.checkpoint_revision !== expectedRev
             ) {
-              continue;
+              lastSyncError = `Rejected chart response: expected revision '${expectedRev}', received '${chartRes.data.checkpoint_revision ?? 'missing'}'`;
+              if (revAttempt < MAX_REVISION_RESYNC_ATTEMPTS - 1) {
+                continue;
+              }
+              break;
             }
-            finalChart = chartRes.data;
+
+            syncedDash = dashRes.data;
+            syncedChart = chartRes.data;
+            syncedTargetSymbol = targetSymbol;
             totalLatency += chartRes.latencyMs;
+            lastSyncError = null;
             break;
           } catch (chartErr) {
             if ((chartErr as Error).name === 'AbortError') {
               return;
             }
             if (chartErr instanceof ApiClientError && chartErr.status === 409) {
-              // Database updated between /api/dashboard and /api/charts/{symbol}; re-sync pair.
+              lastSyncError =
+                chartErr.message ||
+                'Checkpoint updated between dashboard and chart requests';
               if (revAttempt < MAX_REVISION_RESYNC_ATTEMPTS - 1) {
                 continue;
               }
+              break;
             }
-            chartSyncError =
+            lastSyncError =
               (chartErr as Error).message || 'Failed to synchronize candlestick chart';
             break;
           } finally {
@@ -231,41 +252,38 @@ export function App() {
           }
         }
 
-        if (seq !== refreshSeqRef.current || controller.signal.aborted || !finalDash) {
+        if (seq !== refreshSeqRef.current || controller.signal.aborted) {
           return;
         }
 
-        setSnapshotState({ data: finalDash, source: requestedSource });
-        if (finalTargetSymbol && finalTargetSymbol !== selectedSymbolRef.current) {
-          selectedSymbolRef.current = finalTargetSymbol;
-          setSelectedSymbol(finalTargetSymbol);
+        // Atomic commit: if chart synchronization failed or retries exhausted, do NOT commit
+        // a partial/newer dashboard without its matching chart. Preserve the last consistent pair.
+        if (!syncedDash || lastSyncError !== null) {
+          const failureMessage =
+            lastSyncError ??
+            'Revision synchronization retries exhausted; preserving last consistent dashboard/chart pair';
+          setDashError(failureMessage);
+          setChartError(failureMessage);
+          if (snapshotRef.current !== null) {
+            setIsStale(true);
+          }
+          return;
         }
 
+        setSnapshotState({ data: syncedDash, source: requestedSource });
+        if (syncedTargetSymbol && syncedTargetSymbol !== selectedSymbolRef.current) {
+          selectedSymbolRef.current = syncedTargetSymbol;
+          setSelectedSymbol(syncedTargetSymbol);
+        }
+
+        setChartData(syncedChart);
+        setChartError(null);
+        setDashError(null);
+        setIsStale(false);
         const completedAt = Date.now();
         setApiLatencyMs(totalLatency);
-
-        if (finalDash.charts_available.length === 0) {
-          setChartData(null);
-          setChartError(null);
-          setDashError(null);
-          setIsStale(false);
-          setLastSuccessAtMs(completedAt);
-          setNowMs(completedAt);
-        } else if (finalChart !== null && finalChart.symbol === selectedSymbolRef.current) {
-          setChartData(finalChart);
-          setChartError(null);
-          setDashError(null);
-          setIsStale(false);
-          setLastSuccessAtMs(completedAt);
-          setNowMs(completedAt);
-        } else if (chartSyncError) {
-          if (finalTargetSymbol !== selectedSymbolRef.current) {
-            setChartData(null);
-          }
-          setChartError(chartSyncError);
-          setDashError(chartSyncError);
-          setIsStale(true);
-        }
+        setLastSuccessAtMs(completedAt);
+        setNowMs(completedAt);
       } catch (err) {
         if ((err as Error).name === 'AbortError') {
           return;
@@ -330,13 +348,17 @@ export function App() {
         return;
       }
 
+      const pinnedRevision = activeSnapshot.connection.checkpoint_revision;
+      if (!pinnedRevision) {
+        void refreshAll('manual');
+        return;
+      }
+
       const controller = new AbortController();
       symbolAbortRef.current = controller;
       setLoadingDash(false);
       setLoadingChart(true);
       setChartError(null);
-
-      const pinnedRevision = activeSnapshot.connection.checkpoint_revision;
 
       fetchSymbolChart(normalized, sourceMode, controller.signal, pinnedRevision)
         .then((res) => {
@@ -345,6 +367,14 @@ export function App() {
             controller.signal.aborted ||
             selectedSymbolRef.current !== normalized
           ) {
+            return;
+          }
+          // Reject missing or mismatched chart revision even on HTTP 200.
+          if (
+            !res.data.checkpoint_revision ||
+            res.data.checkpoint_revision !== pinnedRevision
+          ) {
+            void refreshAll('manual');
             return;
           }
           setChartData(res.data);
@@ -471,7 +501,7 @@ export function App() {
             className="rounded-xl border border-rose-500/50 bg-rose-950/35 px-4 py-3 font-mono text-xs text-rose-100"
           >
             <strong className="text-rose-300">STALE DATA WARNING:</strong> Latest refresh
-            failed ({dashError ?? 'connection lost'}). Showing last verified snapshot from{' '}
+            failed ({dashError ?? 'connection lost'}). Showing last consistent snapshot from{' '}
             <strong>{lastRefreshTimeFormatted}</strong>
             {freshnessAgeSec !== null ? ` (${freshnessAgeSec}s ago)` : ''}. Real data is
             preserved and will recover automatically when backend reconnects.
@@ -511,7 +541,7 @@ export function App() {
           </div>
         )}
 
-        {snapshot.connection.replay_completed && !isStale && (
+        {snapshot.connection.is_replay_mode && snapshot.connection.replay_completed && !isStale && (
           <div
             data-testid="replay-completed-banner"
             className="rounded-xl border border-sky-500/40 bg-sky-950/25 px-4 py-2.5 font-mono text-xs text-sky-100"
@@ -520,6 +550,16 @@ export function App() {
             reached {snapshot.connection.replay_cursor_index}/
             {snapshot.connection.replay_total_bars} bars ({snapshot.connection.current_session}).
             Paper runtime is complete and not actively trading; HTTP polling remains read-only.
+          </div>
+        )}
+
+        {snapshot.connection.market_data_error && !isStale && (
+          <div
+            data-testid="market-data-error-banner"
+            className="rounded-xl border border-amber-500/40 bg-amber-950/25 px-4 py-2.5 font-mono text-xs text-amber-100"
+          >
+            <strong className="text-amber-300">MARKET DATA STATUS:</strong>{' '}
+            {snapshot.connection.market_data_error}
           </div>
         )}
 

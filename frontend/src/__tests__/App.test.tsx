@@ -54,9 +54,16 @@ function makeSnapshot(isMock: boolean): DashboardSnapshot {
       replay_total_bars: 150,
       replay_warmup_bars: 30,
       replay_completed: false,
+      is_replay_mode: true,
       checkpoint_revision: isMock ? 'mock-idx110' : 'idx121-testrev',
-      runtime_heartbeat: isMock ? 'MOCK' : 'ACTIVE',
+      checkpoint_activity: isMock ? 'MOCK' : 'RECENTLY_UPDATED',
+      checkpoint_activity_inferred: !isMock,
+      activity_source: isMock ? 'MOCK_FIXTURE' : 'INFERRED_FILE_MTIME',
+      process_heartbeat_status: 'NOT_REPORTED',
+      process_heartbeat_utc: null,
       market_data_freshness: isMock ? 'MOCK_FIXTURE' : 'SYNTHETIC_REPLAY_ACTIVE',
+      market_data_error: null,
+      last_market_tick_utc: null,
       checkpoint_mtime_utc: isMock ? null : '2026-12-09T09:00:00Z',
       checkpoint_age_seconds: isMock ? null : 2.0,
       current_session: 'SIM-D121',
@@ -370,7 +377,7 @@ function makeSnapshot(isMock: boolean): DashboardSnapshot {
   };
 }
 
-function makeChart(): SymbolChartPayload {
+function makeChart(revision = 'idx121-testrev', isMock = false): SymbolChartPayload {
   return {
     symbol: 'RELIANCE',
     sector: 'NIFTY_ENERGY',
@@ -379,7 +386,7 @@ function makeChart(): SymbolChartPayload {
     replay_cursor_index: 121,
     replay_total_bars: 150,
     replay_completed: false,
-    checkpoint_revision: 'idx121-testrev',
+    checkpoint_revision: revision,
     fingerprint_verified: true,
     candles: [
       {
@@ -413,7 +420,7 @@ function makeChart(): SymbolChartPayload {
     active_levels: null,
     markers: [],
     warnings: [],
-    safety: makeSnapshot(false).safety,
+    safety: makeSnapshot(isMock).safety,
   };
 }
 
@@ -431,7 +438,11 @@ describe('Alpha Council V2 Dashboard', () => {
     const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
       const url = String(input);
       if (url.includes('/api/charts/')) {
-        return new Response(JSON.stringify(makeChart()), { status: 200 });
+        const isMock = url.includes('source=mock');
+        return new Response(
+          JSON.stringify(makeChart(isMock ? 'mock-idx110' : 'idx121-testrev', isMock)),
+          { status: 200 }
+        );
       }
       if (url.includes('source=mock')) {
         return new Response(JSON.stringify(makeSnapshot(true)), { status: 200 });
@@ -451,10 +462,13 @@ describe('Alpha Council V2 Dashboard', () => {
     expect(screen.getByTestId('kill-switch-badge')).toHaveTextContent('NOMINAL');
     expect(screen.getByTestId('connection-status-badge')).toHaveTextContent('CONNECTED');
     expect(screen.getByTestId('header-connection-status')).toHaveTextContent('API: CONNECTED');
-    expect(screen.getByTestId('runtime-heartbeat-badge')).toHaveTextContent('RT: ACTIVE');
-    expect(screen.getByTestId('market-data-freshness-badge')).toHaveTextContent(
-      'DATA: SYNTHETIC ACTIVE'
+    expect(screen.getByTestId('checkpoint-activity-badge')).toHaveTextContent(
+      'CKPT: RECENT (mtime)'
     );
+    expect(screen.getByTestId('market-data-freshness-badge')).toHaveTextContent(
+      'DATA: SYNTHETIC (ACTIVE WRITES)'
+    );
+    expect(screen.getByTestId('poll-toggle-button')).toHaveTextContent('POLL 5s');
     expect(screen.getByTestId('data-freshness-badge')).toHaveTextContent('FRESH');
     expect(screen.getByTestId('api-latency')).toHaveTextContent(/ms$/);
     expect(await screen.findByTestId('chart-ohlcv-readout')).toHaveTextContent(
@@ -626,7 +640,10 @@ describe('Alpha Council V2 Dashboard', () => {
     const fetchMock = vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input);
       if (url.includes('/api/charts/')) {
-        return Promise.resolve(new Response(JSON.stringify(makeChart()), { status: 200 }));
+        const expectedRev = new URL(url, 'http://localhost').searchParams.get('revision');
+        return Promise.resolve(
+          new Response(JSON.stringify(makeChart(expectedRev ?? 'idx121-testrev')), { status: 200 })
+        );
       }
       callNum += 1;
       if (callNum === 1) {
@@ -677,7 +694,8 @@ describe('Alpha Council V2 Dashboard', () => {
     completedSnap.connection.replay_cursor_index = 150;
     completedSnap.connection.replay_total_bars = 150;
     completedSnap.connection.replay_completed = true;
-    completedSnap.connection.runtime_heartbeat = 'COMPLETED';
+    completedSnap.connection.checkpoint_activity = 'COMPLETED';
+    completedSnap.connection.process_heartbeat_status = 'NOT_REPORTED';
     completedSnap.connection.market_data_freshness = 'REPLAY_COMPLETED';
     completedSnap.connection.current_session = 'SIM-D150';
     completedSnap.connection.checkpoint_revision = 'idx150-done';
@@ -705,7 +723,7 @@ describe('Alpha Council V2 Dashboard', () => {
     expect(screen.getByTestId('replay-completed-banner')).toHaveTextContent(
       /not actively trading/i
     );
-    expect(screen.getByTestId('runtime-heartbeat-badge')).toHaveTextContent('RT: COMPLETED');
+    expect(screen.getByTestId('checkpoint-activity-badge')).toHaveTextContent('CKPT: DONE');
     expect(screen.getByTestId('poll-toggle-button')).toHaveTextContent('POLL 5s (DONE)');
   });
 
@@ -814,7 +832,10 @@ describe('Alpha Council V2 Dashboard', () => {
     discSnap.safety.mode_label = 'DISCONNECTED • PAPER TRADING ONLY';
     discSnap.connection.connection_status = 'DISCONNECTED';
     discSnap.connection.sqlite_exists = false;
-    discSnap.connection.runtime_heartbeat = 'OFFLINE';
+    discSnap.connection.checkpoint_activity = 'UNAVAILABLE';
+    discSnap.connection.checkpoint_activity_inferred = false;
+    discSnap.connection.activity_source = 'NONE';
+    discSnap.connection.process_heartbeat_status = 'OFFLINE';
     discSnap.connection.market_data_freshness = 'UNAVAILABLE';
     discSnap.connection.checkpoint_revision = null;
     discSnap.charts_available = [];
@@ -826,11 +847,15 @@ describe('Alpha Council V2 Dashboard', () => {
 
     const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
       const url = String(input);
+      if (url.includes('/api/charts/')) {
+        const isMock = url.includes('source=mock');
+        return new Response(
+          JSON.stringify(makeChart(isMock ? 'mock-idx110' : 'idx121-testrev', isMock)),
+          { status: 200 }
+        );
+      }
       if (url.includes('source=mock')) {
         return new Response(JSON.stringify(makeSnapshot(true)), { status: 200 });
-      }
-      if (url.includes('/api/charts/')) {
-        return new Response(JSON.stringify(makeChart()), { status: 200 });
       }
       return new Response(JSON.stringify(discSnap), { status: 200 });
     });
@@ -851,5 +876,161 @@ describe('Alpha Council V2 Dashboard', () => {
     expect(screen.getByTestId('mode-badge')).toHaveTextContent(
       'MOCK DATA PREVIEW • PAPER TRADING ONLY'
     );
+  });
+
+  it('preserves last consistent dashboard/chart pair and marks STALE when revision retries are exhausted', async () => {
+    let phase: 'initial' | 'exhaust' = 'initial';
+    let dashCall = 0;
+
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes('/api/dashboard')) {
+        dashCall += 1;
+        const snap = makeSnapshot(false);
+        if (phase === 'initial') {
+          snap.connection.replay_cursor_index = 121;
+          snap.connection.current_session = 'SIM-D121';
+          snap.connection.checkpoint_revision = 'idx121-revA';
+        } else {
+          const idx = 121 + dashCall;
+          snap.connection.replay_cursor_index = idx;
+          snap.connection.current_session = `SIM-D${idx}`;
+          snap.connection.checkpoint_revision = `idx${idx}-revConflict`;
+        }
+        return new Response(JSON.stringify(snap), { status: 200 });
+      }
+
+      if (phase === 'initial') {
+        const chart = makeChart();
+        chart.checkpoint_revision = 'idx121-revA';
+        return new Response(JSON.stringify(chart), { status: 200 });
+      }
+
+      return new Response(
+        JSON.stringify({
+          detail: 'Checkpoint moved again',
+          error_type: 'REVISION_MISMATCH',
+        }),
+        { status: 409 }
+      );
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    render(<App />);
+    await waitFor(() => {
+      expect(screen.getByTestId('chart-ohlcv-readout')).toHaveTextContent('RELIANCE • SIM-D121');
+    });
+
+    phase = 'exhaust';
+    fireEvent.click(screen.getByTestId('refresh-button'));
+
+    await waitFor(() => {
+      expect(screen.getByTestId('stale-warning-banner')).toBeInTheDocument();
+    });
+
+    // Must preserve BOTH SIM-D121 dashboard AND SIM-D121 chart (never commit SIM-D123/124/125 dashboard!)
+    expect(screen.getByTestId('stale-badge')).toHaveTextContent('STALE DATA');
+    expect(screen.getByTestId('chart-stale-badge')).toHaveTextContent('STALE CHART');
+    expect(screen.getByTestId('chart-ohlcv-readout')).toHaveTextContent('RELIANCE • SIM-D121');
+    expect(screen.getByText('SIM-D121')).toBeInTheDocument();
+    expect(screen.queryByText(/SIM-D12[2-9]/)).not.toBeInTheDocument();
+  });
+
+  it('rejects HTTP 200 chart responses with missing or mismatched checkpoint revisions', async () => {
+    let phase: 'initial' | 'badChartRev' = 'initial';
+
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes('/api/dashboard')) {
+        const snap = makeSnapshot(false);
+        if (phase === 'initial') {
+          snap.connection.replay_cursor_index = 121;
+          snap.connection.current_session = 'SIM-D121';
+          snap.connection.checkpoint_revision = 'idx121-revA';
+        } else {
+          snap.connection.replay_cursor_index = 122;
+          snap.connection.current_session = 'SIM-D122';
+          snap.connection.checkpoint_revision = 'idx122-revB';
+        }
+        return new Response(JSON.stringify(snap), { status: 200 });
+      }
+
+      if (phase === 'initial') {
+        const chart = makeChart();
+        chart.checkpoint_revision = 'idx121-revA';
+        return new Response(JSON.stringify(chart), { status: 200 });
+      }
+
+      // Return HTTP 200 with missing checkpoint_revision
+      const badChart = makeChart();
+      badChart.replay_cursor_index = 122;
+      badChart.session = 'SIM-D122';
+      badChart.checkpoint_revision = null;
+      return new Response(JSON.stringify(badChart), { status: 200 });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    render(<App />);
+    await waitFor(() => {
+      expect(screen.getByTestId('chart-ohlcv-readout')).toHaveTextContent('RELIANCE • SIM-D121');
+    });
+
+    phase = 'badChartRev';
+    fireEvent.click(screen.getByTestId('refresh-button'));
+
+    await waitFor(() => {
+      expect(screen.getByTestId('stale-warning-banner')).toHaveTextContent(
+        /Rejected chart response/i
+      );
+    });
+    // Preserves consistent SIM-D121 pair
+    expect(screen.getByTestId('chart-ohlcv-readout')).toHaveTextContent('RELIANCE • SIM-D121');
+    expect(screen.getByText('SIM-D121')).toBeInTheDocument();
+    expect(screen.queryByText('SIM-D122')).not.toBeInTheDocument();
+  });
+
+  it('supports real-market paper telemetry contract with process heartbeat and ISO session dates', async () => {
+    const realSnap = makeSnapshot(false);
+    realSnap.safety.execution_mode = 'REAL_MARKET_PAPER';
+    realSnap.safety.data_source = 'REAL_MARKET_PAPER_RUNTIME';
+    realSnap.safety.is_synthetic_replay = false;
+    realSnap.safety.mode_label = 'PAPER TRADING • REAL NSE MARKET DATA';
+    realSnap.connection.is_replay_mode = false;
+    realSnap.connection.replay_completed = false;
+    realSnap.connection.checkpoint_revision = 'real-20261209-1';
+    realSnap.connection.checkpoint_activity = 'RECENTLY_UPDATED';
+    realSnap.connection.checkpoint_activity_inferred = false;
+    realSnap.connection.activity_source = 'PROCESS_HEARTBEAT';
+    realSnap.connection.process_heartbeat_status = 'ALIVE';
+    realSnap.connection.process_heartbeat_utc = '2026-12-09T10:00:00Z';
+    realSnap.connection.market_data_freshness = 'LIVE_FEED_FRESH';
+    realSnap.connection.current_session = '2026-12-09';
+
+    const realChart = makeChart();
+    realChart.session = '2026-12-09';
+    realChart.checkpoint_revision = 'real-20261209-1';
+    realChart.candles[0].session = '2026-12-08';
+    realChart.candles[1].session = '2026-12-09';
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.includes('/api/charts/')) {
+          return new Response(JSON.stringify(realChart), { status: 200 });
+        }
+        return new Response(JSON.stringify(realSnap), { status: 200 });
+      })
+    );
+
+    render(<App />);
+    await waitFor(() => {
+      expect(screen.getByTestId('chart-ohlcv-readout')).toHaveTextContent(
+        'RELIANCE • 2026-12-09'
+      );
+    });
+    expect(screen.getByTestId('process-heartbeat-badge')).toHaveTextContent('PROC: ALIVE');
+    expect(screen.getByTestId('poll-toggle-button')).toHaveTextContent('LIVE 5s');
+    expect(screen.queryByTestId('replay-completed-badge')).not.toBeInTheDocument();
   });
 });

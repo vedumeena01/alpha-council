@@ -449,6 +449,11 @@ def _disconnected_snapshot(config: ReplayConfig, warnings: List[str]) -> Dashboa
         sqlite_path=config.db_path,
         sqlite_exists=Path(config.db_path).exists(),
         sqlite_read_only_mode=True,
+        checkpoint_activity="UNAVAILABLE",
+        checkpoint_activity_inferred=False,
+        activity_source="NONE",
+        process_heartbeat_status="OFFLINE",
+        market_data_freshness="UNAVAILABLE",
         market_data_provider="Not Connected (Run paper_runtime.py or switch to Mock Preview)",
         last_checked_utc=now_iso,
         warnings=warnings,
@@ -1012,16 +1017,16 @@ class ReadOnlyCheckpointService:
         total_bars = self.config.bars if fingerprint_verified else next_index
         replay_completed = fingerprint_verified and next_index >= self.config.bars
         if not fingerprint_verified:
-            runtime_heartbeat = "IDLE"
+            checkpoint_activity = "UNAVAILABLE"
             market_data_freshness = "UNAVAILABLE"
         elif replay_completed:
-            runtime_heartbeat = "COMPLETED"
+            checkpoint_activity = "COMPLETED"
             market_data_freshness = "REPLAY_COMPLETED"
         elif read_res.age_seconds is not None and read_res.age_seconds <= 15.0:
-            runtime_heartbeat = "ACTIVE"
+            checkpoint_activity = "RECENTLY_UPDATED"
             market_data_freshness = "SYNTHETIC_REPLAY_ACTIVE"
         else:
-            runtime_heartbeat = "IDLE"
+            checkpoint_activity = "IDLE_OR_PAUSED"
             market_data_freshness = "SYNTHETIC_CHECKPOINT_STATIC"
 
         connection = ConnectionStatusResponse(
@@ -1039,9 +1044,16 @@ class ReadOnlyCheckpointService:
             replay_total_bars=total_bars,
             replay_warmup_bars=30,
             replay_completed=replay_completed,
+            is_replay_mode=True,
             checkpoint_revision=read_res.revision,
-            runtime_heartbeat=runtime_heartbeat,
+            checkpoint_activity=checkpoint_activity,
+            checkpoint_activity_inferred=True,
+            activity_source="INFERRED_FILE_MTIME",
+            process_heartbeat_status="NOT_REPORTED",
+            process_heartbeat_utc=None,
             market_data_freshness=market_data_freshness,
+            market_data_error=None,
+            last_market_tick_utc=None,
             checkpoint_mtime_utc=read_res.mtime_utc,
             checkpoint_age_seconds=read_res.age_seconds,
             current_session=current_session,

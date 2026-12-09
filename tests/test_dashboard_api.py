@@ -152,7 +152,10 @@ def test_disconnected_and_mock_preview_modes(tmp_path):
         assert disc.status_code == 200
         d_json = disc.json()
         assert d_json["connection"]["connection_status"] == "DISCONNECTED"
-        assert d_json["connection"]["runtime_heartbeat"] == "OFFLINE"
+        assert d_json["connection"]["checkpoint_activity"] == "UNAVAILABLE"
+        assert d_json["connection"]["checkpoint_activity_inferred"] is False
+        assert d_json["connection"]["activity_source"] == "NONE"
+        assert d_json["connection"]["process_heartbeat_status"] == "OFFLINE"
         assert d_json["connection"]["market_data_freshness"] == "UNAVAILABLE"
         assert d_json["connection"]["replay_completed"] is False
         assert d_json["safety"]["is_mock"] is False
@@ -166,7 +169,10 @@ def test_disconnected_and_mock_preview_modes(tmp_path):
     assert m["safety"]["is_mock"] is True
     assert m["safety"]["data_source"] == "MOCK_PREVIEW"
     assert m["safety"]["execution_mode"] == "PAPER_TRADING_MOCK_PREVIEW"
-    assert m["connection"]["runtime_heartbeat"] == "MOCK"
+    assert m["connection"]["checkpoint_activity"] == "MOCK"
+    assert m["connection"]["checkpoint_activity_inferred"] is False
+    assert m["connection"]["activity_source"] == "MOCK_FIXTURE"
+    assert m["connection"]["process_heartbeat_status"] == "NOT_REPORTED"
     assert m["connection"]["market_data_freshness"] == "MOCK_FIXTURE"
     assert "MOCK" in m["safety"]["mode_label"]
     assert all(t["is_mock"] is True for t in m["trade_history"])
@@ -348,7 +354,11 @@ def test_replay_completed_heartbeat_and_market_data_freshness(tmp_path):
 
         active_conn = client.get("/api/connection?source=sqlite").json()
         assert active_conn["replay_completed"] is False
-        assert active_conn["runtime_heartbeat"] == "ACTIVE"
+        assert active_conn["checkpoint_activity"] == "RECENTLY_UPDATED"
+        assert active_conn["checkpoint_activity_inferred"] is True
+        assert active_conn["activity_source"] == "INFERRED_FILE_MTIME"
+        assert active_conn["process_heartbeat_status"] == "NOT_REPORTED"
+        assert active_conn["process_heartbeat_utc"] is None
         assert active_conn["market_data_freshness"] == "SYNTHETIC_REPLAY_ACTIVE"
 
         # Backdate DB mtime > 15s to simulate paused/idle writer while API remains reachable
@@ -357,7 +367,9 @@ def test_replay_completed_heartbeat_and_market_data_freshness(tmp_path):
         idle_conn = client.get("/api/connection?source=sqlite").json()
         assert idle_conn["connection_status"] == "CONNECTED"
         assert idle_conn["replay_completed"] is False
-        assert idle_conn["runtime_heartbeat"] == "IDLE"
+        assert idle_conn["checkpoint_activity"] == "IDLE_OR_PAUSED"
+        assert idle_conn["checkpoint_activity_inferred"] is True
+        assert idle_conn["process_heartbeat_status"] == "NOT_REPORTED"
         assert idle_conn["market_data_freshness"] == "SYNTHETIC_CHECKPOINT_STATIC"
 
         while rt.step() is not None:
@@ -367,7 +379,8 @@ def test_replay_completed_heartbeat_and_market_data_freshness(tmp_path):
         assert done_conn["replay_cursor_index"] == 34
         assert done_conn["replay_total_bars"] == 34
         assert done_conn["replay_completed"] is True
-        assert done_conn["runtime_heartbeat"] == "COMPLETED"
+        assert done_conn["checkpoint_activity"] == "COMPLETED"
+        assert done_conn["process_heartbeat_status"] == "NOT_REPORTED"
         assert done_conn["market_data_freshness"] == "REPLAY_COMPLETED"
     finally:
         rt.close()
@@ -481,5 +494,116 @@ def test_strict_checkpoint_validation_rejects_corrupt_states(tmp_path):
         health = client.get("/api/health?source=sqlite")
         assert health.status_code == 200
         assert health.json()["status"] == "degraded"
+
+
+def test_real_market_telemetry_contract_and_custom_adapter():
+    from datetime import date, datetime, timezone
+    import pytest
+    from pydantic import ValidationError
+    from alphacouncil.api.contracts import (
+        RealMarketCandleContract,
+        RealMarketRuntimeTelemetryContract,
+        RealMarketTickContract,
+        TelemetrySourceAdapter,
+    )
+    from alphacouncil.api.mock_data import build_mock_dashboard
+
+    # Contract requires UTC timestamps and positive finite market prices
+    with pytest.raises(ValidationError):
+        RealMarketTickContract(
+            symbol="RELIANCE",
+            timestamp_utc=datetime(2026, 12, 9, 10, 0, 0),  # naive non-UTC
+            price=2500.0,
+        )
+    with pytest.raises(ValidationError):
+        RealMarketCandleContract(
+            symbol="RELIANCE",
+            session=date(2026, 12, 9),
+            open=2500.0,
+            high=2520.0,
+            low=2490.0,
+            close=-1.0,
+            volume=1000.0,
+        )
+
+    contract = RealMarketRuntimeTelemetryContract(
+        checkpoint_revision="real-20261209-1",
+        runtime_instance_id="codex-dhan-paper-01",
+        process_heartbeat_utc=datetime(2026, 12, 9, 10, 0, 0, tzinfo=timezone.utc),
+        process_heartbeat_status="ALIVE",
+        market_data_provider="DhanMarketDataProvider",
+        feed_status="LIVE_FEED_FRESH",
+        last_market_tick_utc=datetime(2026, 12, 9, 9, 59, 58, tzinfo=timezone.utc),
+        latest_ticks={
+            "RELIANCE": RealMarketTickContract(
+                symbol="RELIANCE",
+                timestamp_utc=datetime(2026, 12, 9, 9, 59, 58, tzinfo=timezone.utc),
+                price=2512.5,
+            )
+        },
+        candles_by_symbol={
+            "RELIANCE": [
+                RealMarketCandleContract(
+                    symbol="RELIANCE",
+                    session=date(2026, 12, 9),
+                    open=2490.0,
+                    high=2520.0,
+                    low=2485.0,
+                    close=2512.5,
+                    volume=1250000.0,
+                )
+            ]
+        },
+    )
+    assert contract.real_money_trading_enabled is False
+    assert contract.read_only is True
+
+    class StubRealMarketAdapter:
+        def get_dashboard(self, source: str = "auto"):
+            snap = build_mock_dashboard("real_market.sqlite3")
+            snap.safety.execution_mode = "REAL_MARKET_PAPER"
+            snap.safety.data_source = "REAL_MARKET_PAPER_RUNTIME"
+            snap.safety.is_mock = False
+            snap.safety.is_synthetic_replay = False
+            snap.safety.mode_label = "PAPER TRADING • REAL NSE MARKET DATA"
+            snap.connection.connection_status = "CONNECTED"
+            snap.connection.is_replay_mode = False
+            snap.connection.replay_completed = False
+            snap.connection.checkpoint_revision = contract.checkpoint_revision
+            snap.connection.checkpoint_activity = "RECENTLY_UPDATED"
+            snap.connection.checkpoint_activity_inferred = False
+            snap.connection.activity_source = "PROCESS_HEARTBEAT"
+            snap.connection.process_heartbeat_status = "ALIVE"
+            snap.connection.process_heartbeat_utc = contract.process_heartbeat_utc.isoformat()
+            snap.connection.market_data_freshness = "LIVE_FEED_FRESH"
+            snap.connection.last_market_tick_utc = contract.last_market_tick_utc.isoformat()
+            return snap
+
+        def get_health(self, source: str = "auto"):
+            from alphacouncil.api.schemas import HealthResponse
+
+            snap = self.get_dashboard(source)
+            return HealthResponse(
+                status="ok",
+                safety=snap.safety,
+                sqlite_connected=True,
+                fingerprint_verified=True,
+                timestamp_utc=datetime.now(timezone.utc).isoformat(),
+            )
+
+        def get_symbol_chart(self, symbol: str, source: str = "auto", revision=None):
+            return None
+
+    adapter = StubRealMarketAdapter()
+    assert isinstance(adapter, TelemetrySourceAdapter)
+    app = create_app(telemetry_adapter=adapter)
+    client = TestClient(app)
+    res = client.get("/api/dashboard").json()
+    assert res["safety"]["execution_mode"] == "REAL_MARKET_PAPER"
+    assert res["safety"]["real_money_trading_enabled"] is False
+    assert res["connection"]["process_heartbeat_status"] == "ALIVE"
+    assert res["connection"]["activity_source"] == "PROCESS_HEARTBEAT"
+    assert res["connection"]["is_replay_mode"] is False
+
 
 

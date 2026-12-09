@@ -1,9 +1,14 @@
 export type ExecutionMode =
   | 'SYNTHETIC_PAPER_REPLAY'
+  | 'REAL_MARKET_PAPER'
   | 'PAPER_TRADING_MOCK_PREVIEW'
   | 'DISCONNECTED';
 
-export type DataSourceType = 'SQLITE_CHECKPOINT' | 'MOCK_PREVIEW' | 'NONE';
+export type DataSourceType =
+  | 'SQLITE_CHECKPOINT'
+  | 'REAL_MARKET_PAPER_RUNTIME'
+  | 'MOCK_PREVIEW'
+  | 'NONE';
 
 export type ConnectionState =
   | 'CONNECTED'
@@ -11,12 +16,33 @@ export type ConnectionState =
   | 'MOCK_PREVIEW'
   | 'DISCONNECTED';
 
-export type RuntimeHeartbeat = 'ACTIVE' | 'IDLE' | 'COMPLETED' | 'MOCK' | 'OFFLINE';
+export type CheckpointActivity =
+  | 'RECENTLY_UPDATED'
+  | 'IDLE_OR_PAUSED'
+  | 'COMPLETED'
+  | 'MOCK'
+  | 'UNAVAILABLE';
+
+export type ProcessHeartbeatStatus =
+  | 'NOT_REPORTED'
+  | 'ALIVE'
+  | 'STALE'
+  | 'COMPLETED'
+  | 'OFFLINE';
+
+export type ActivitySource =
+  | 'INFERRED_FILE_MTIME'
+  | 'PROCESS_HEARTBEAT'
+  | 'MOCK_FIXTURE'
+  | 'NONE';
 
 export type MarketDataFreshness =
   | 'SYNTHETIC_REPLAY_ACTIVE'
   | 'SYNTHETIC_CHECKPOINT_STATIC'
   | 'REPLAY_COMPLETED'
+  | 'LIVE_FEED_FRESH'
+  | 'LIVE_FEED_STALE'
+  | 'FEED_UNAVAILABLE'
   | 'MOCK_FIXTURE'
   | 'UNAVAILABLE';
 
@@ -47,9 +73,16 @@ export interface ConnectionStatus {
   replay_total_bars: number;
   replay_warmup_bars: number;
   replay_completed: boolean;
+  is_replay_mode: boolean;
   checkpoint_revision: string | null;
-  runtime_heartbeat: RuntimeHeartbeat;
+  checkpoint_activity: CheckpointActivity;
+  checkpoint_activity_inferred: boolean;
+  activity_source: ActivitySource;
+  process_heartbeat_status: ProcessHeartbeatStatus;
+  process_heartbeat_utc: string | null;
   market_data_freshness: MarketDataFreshness;
+  market_data_error: string | null;
+  last_market_tick_utc: string | null;
   checkpoint_mtime_utc: string | null;
   checkpoint_age_seconds: number | null;
   current_session: string;
@@ -235,6 +268,7 @@ export interface CandleBar {
   lower_circuit: number;
   atr14: number;
   adv20: number;
+  timestamp_utc?: string | null;
 }
 
 export interface ChartZoneOverlay {
