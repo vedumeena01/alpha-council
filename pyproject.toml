@@ -30,6 +30,7 @@ dev = [
     "httpx>=0.27.0",
     "ruff>=0.3.0",
 ]
+dhan = ["websockets>=15,<18"]
 
 [tool.setuptools.packages.find]
 include = ["alphacouncil*"]

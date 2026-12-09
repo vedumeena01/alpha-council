@@ -132,7 +132,9 @@ def test_dhan_adapter_idempotency_duplicate_protection():
     assert res2.order_status == "REJECTED_DUPLICATE_ORDER"
 
 
-def test_dhan_adapter_production_mode_fails_without_credentials():
+def test_dhan_adapter_production_mode_fails_without_credentials(monkeypatch):
+    monkeypatch.delenv("DHAN_CLIENT_ID", raising=False)
+    monkeypatch.delenv("DHAN_ACCESS_TOKEN", raising=False)
     with pytest.raises(ValueError, match="Production DhanExecutionAdapter requires valid DHAN_CLIENT_ID"):
         DhanExecutionAdapter(client_id="", access_token="", sandbox_mode=False)
 
