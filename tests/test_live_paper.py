@@ -191,7 +191,11 @@ def test_pending_orders_and_session_boundary_recover(tmp_path, monkeypatch, conf
         cycle(bot, 0, history("INFY"), tick("INFY", 110, 0))
         pending = bot.state.orders["INFY"]
         close = datetime.combine(DAY, time(15, 30), IST)
-        bot.cycle(close, [tick("INFY", 99, 200)])
+        close_utc = close.astimezone(timezone.utc)
+        final_trade = TradeTick("INFY", close_utc - timedelta(seconds=1), 99)
+        received_at_close = TickReceived(final_trade, close_utc)
+        bot.cycle(close_utc - timedelta(milliseconds=1), [received_at_close])
+        bot.cycle(close, [received_at_close])
         assert bot.state.orders["INFY"] == pending
         assert read_telemetry(path, now=close)["runtime_heartbeat"] == "IDLE"
     with closing(LiveStore(path, config)) as store:

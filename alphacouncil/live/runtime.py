@@ -189,6 +189,8 @@ class LivePaperRuntime:
         tick = event.tick
         if tick.symbol not in self.config.security_ids or not session.contains(tick.timestamp):
             return
+        if not session.contains(event.received_at) or event.received_at > now:
+            return
         if not -2 <= (now - tick.timestamp).total_seconds() < self.config.stale_after_seconds:
             return
         previous = state.quotes.get(tick.symbol)
@@ -283,7 +285,8 @@ class LivePaperRuntime:
                     feed = None if session is None else SessionFeed(
                         provider, self.config, session.day, self.calendar.previous_session(session.day),
                     )
-                self.cycle(now, () if feed is None else feed.drain())
+                events = () if feed is None else feed.drain()
+                self.cycle(utc_now(), events)
                 stop.wait(1.0 if session is None else 0.25)
         finally:
             if feed is not None:
