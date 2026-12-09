@@ -15,7 +15,7 @@ SAFETY = {
     "read_only": True,
     "real_money_trading_enabled": False,
     "execution_mode": "REAL_MARKET_PAPER",
-    "data_source": "DHAN_MARKET_DATA",
+    "data_source": "REAL_MARKET_PAPER_RUNTIME",
     "is_mock": False,
     "is_synthetic_replay": False,
     "is_simulation": True,
@@ -27,9 +27,12 @@ def _timestamp(value: datetime | None) -> str | None:
     return None if value is None else value.isoformat()
 
 
-def read_telemetry(path: Path, *, now: datetime | None = None) -> dict:
+def read_telemetry(path: Path, *, now: datetime | None = None, candle_limit: int = 0) -> dict:
     """Read a single committed revision, including recent journal rows, without writes."""
+    if not 0 <= candle_limit <= 1000:
+        raise ValueError("Candle limit must be between 0 and 1000")
     now = now if now is not None else datetime.now(timezone.utc)
+    candles_by_symbol: dict[str, list[dict]] = {}
     with closing(open_read_only(path)) as db:
         db.execute("BEGIN")
         version, revision, raw_config, raw_state = db.execute(
@@ -40,44 +43,73 @@ def read_telemetry(path: Path, *, now: datetime | None = None) -> dict:
         trades = [json.loads(row[0]) for row in db.execute("SELECT payload FROM live_trades ORDER BY id DESC LIMIT 100")]
         orders = [json.loads(row[0]) for row in db.execute("SELECT payload FROM live_orders ORDER BY id DESC LIMIT 100")]
         trade_count = db.execute("SELECT count(*) FROM live_trades").fetchone()[0]
+        if candle_limit:
+            rows = db.execute("""
+                SELECT symbol, payload FROM (
+                    SELECT symbol, session, payload,
+                           row_number() OVER (PARTITION BY symbol ORDER BY session DESC) AS row_index
+                    FROM live_candles
+                ) WHERE row_index <= ? ORDER BY symbol, session
+            """, (candle_limit,))
+            for symbol, payload in rows:
+                candles_by_symbol.setdefault(symbol, []).append(json.loads(payload))
 
     config = LivePaperConfig.model_validate_json(raw_config)
     state = LiveState.model_validate_json(raw_state)
+    if state.heartbeat_at is None or state.runtime_instance_id is None:
+        raise ValueError("The live runtime has not recorded a process heartbeat")
     ledger = PaperLedger(config)
-    heartbeat_age = None if state.heartbeat_at is None else (now - state.heartbeat_at).total_seconds()
-    alive = not state.stopped and heartbeat_age is not None and 0 <= heartbeat_age < HEARTBEAT_TIMEOUT_SECONDS
+    heartbeat_age = (now - state.heartbeat_at).total_seconds()
+    alive = not state.stopped and 0 <= heartbeat_age < HEARTBEAT_TIMEOUT_SECONDS
     all_fresh = len(state.quotes) == len(config.security_ids) and all(
         -2 <= (now - quote.trade_at).total_seconds() < config.stale_after_seconds for quote in state.quotes.values()
     )
-    freshness = "UNAVAILABLE"
+    feed_status = "FEED_UNAVAILABLE"
     if state.session_open and alive:
-        freshness = "FRESH" if state.feed_status == "FRESH" and all_fresh else "STALE"
+        if state.feed_status == "FRESH" and all_fresh:
+            feed_status = "LIVE_FEED_FRESH"
+        elif state.feed_status in ("ACCESS_ERROR", "RATE_LIMITED"):
+            feed_status = state.feed_status
+        elif state.feed_status in ("FRESH", "STALE", "RECONNECTING"):
+            feed_status = "LIVE_FEED_STALE"
+    fresh = feed_status == "LIVE_FEED_FRESH"
+    freshness = feed_status if feed_status.startswith("LIVE_FEED_") else "FEED_UNAVAILABLE"
     equity, exposure = ledger.valuation(state)
     reserved = ledger.reserved(state)
     return {
-        "telemetry_version": TELEMETRY_VERSION,
+        "contract_version": TELEMETRY_VERSION,
+        "execution_mode": SAFETY["execution_mode"],
+        "read_only": True,
+        "real_money_trading_enabled": False,
+        "is_simulation": True,
         "schema_version": version,
         "checkpoint_revision": str(revision),
         "safety": dict(SAFETY),
-        "connection_status": "CONNECTED" if freshness == "FRESH" else (
-            "DEGRADED" if alive and state.session_open else "DISCONNECTED"
-        ),
-        "runtime_heartbeat": ("ACTIVE" if state.session_open else "IDLE") if alive else "OFFLINE",
-        "runtime_heartbeat_utc": _timestamp(state.heartbeat_at),
+        "connection_status": "CONNECTED" if fresh else "DISCONNECTED",
+        "runtime_instance_id": state.runtime_instance_id,
+        "activity_source": "PROCESS_HEARTBEAT",
+        "process_heartbeat_status": "ALIVE" if alive else ("OFFLINE" if state.stopped else "STALE"),
+        "process_heartbeat_utc": _timestamp(state.heartbeat_at),
         "last_checked_utc": now.isoformat(),
         "market_data_provider": "DhanHQ V2",
         "market_data_freshness": freshness,
-        "feed_status": state.feed_status,
-        "market_data_exchange_utc": _timestamp(max((quote.trade_at for quote in state.quotes.values()), default=None)),
+        "feed_status": feed_status,
+        "feed_error": state.last_error,
+        "stream_state": state.feed_status,
+        "last_market_tick_utc": _timestamp(max((quote.trade_at for quote in state.quotes.values()), default=None)),
         "market_data_received_utc": _timestamp(max((quote.received_at for quote in state.quotes.values()), default=None)),
         "history_as_of_session": state.history_as_of.isoformat() if state.history_as_of else None,
         "history_received_utc": _timestamp(state.history_received_at),
         "last_strategy_evaluation_utc": _timestamp(state.last_strategy_evaluation_at),
         "current_session": state.session.isoformat() if state.session else None,
         "session_open": state.session_open and alive,
-        "entry_enabled": freshness == "FRESH" and state.history_ready and not state.session_halted,
+        "entry_enabled": fresh and state.history_ready and not state.session_halted,
         "symbols": list(config.security_ids),
-        "quotes": {symbol: quote.model_dump(mode="json") for symbol, quote in state.quotes.items()},
+        "latest_ticks": {symbol: {
+            "symbol": symbol, "price": quote.price, "timestamp_utc": _timestamp(quote.trade_at),
+            "received_utc": _timestamp(quote.received_at),
+        } for symbol, quote in state.quotes.items()},
+        "candles_by_symbol": candles_by_symbol,
         "portfolio": {
             "starting_capital_inr": round(config.initial_capital, 2),
             "cash_inr": state.cash,
@@ -86,7 +118,7 @@ def read_telemetry(path: Path, *, now: datetime | None = None) -> dict:
             "mark_to_market_equity_inr": equity,
             "peak_equity_inr": state.peak_equity,
             "current_market_exposure_inr": exposure,
-            "marks_fresh": freshness == "FRESH",
+            "marks_fresh": fresh,
             "open_positions_count": len(state.positions),
             "pending_orders_count": len(state.orders),
             "closed_trades_count": trade_count,
@@ -102,7 +134,6 @@ def read_telemetry(path: Path, *, now: datetime | None = None) -> dict:
         "pending_orders": {symbol: order.model_dump(mode="json") for symbol, order in state.orders.items()},
         "recent_orders": orders,
         "recent_trades": trades,
-        "last_error": state.last_error,
     }
 
 

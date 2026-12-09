@@ -80,6 +80,7 @@ class LiveState(BaseModel):
     history_received_at: datetime | None = None
     last_strategy_evaluation_at: datetime | None = None
     heartbeat_at: datetime | None = None
+    runtime_instance_id: str | None = None
     last_error: str | None = None
 
 

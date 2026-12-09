@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
 from queue import Empty, Full, Queue
 from threading import Event, Thread
+from uuid import uuid4
 
 from alphacouncil.data.provider import (
     DailyCandle, MarketDataAccessError, MarketDataError, MarketDataProvider,
@@ -135,6 +136,7 @@ class LivePaperRuntime:
         self.config = config
         self.calendar = calendar
         self.ledger = PaperLedger(config)
+        self.instance_id = uuid4().hex
         self.state = store.load()
         self._open_session: MarketSession | None = None
         self._fresh_symbols: set[str] = set()
@@ -219,6 +221,7 @@ class LivePaperRuntime:
 
     def cycle(self, now: datetime, events: Iterable[FeedEvent] = (), *, stopping: bool = False) -> None:
         """Process a batch in event order and commit the account and journals together."""
+        now = now.astimezone(timezone.utc)
         state = self.state.model_copy(deep=True)
         session = None if stopping else self.calendar.active(now)
         orders: list[OrderResult] = []
@@ -256,7 +259,8 @@ class LivePaperRuntime:
                     if event.channel == "stream":
                         self._fresh_symbols.clear()
                         state.feed_status = {
-                            "MarketDataAccessError": "ACCESS_ERROR", "WORKER_ERROR": "ERROR",
+                            "MarketDataAccessError": "ACCESS_ERROR", "MarketDataRateLimited": "RATE_LIMITED",
+                            "WORKER_ERROR": "ERROR",
                         }.get(event.reason, "RECONNECTING")
             if self._fresh(state, now):
                 self._stage(state, now)
@@ -268,6 +272,7 @@ class LivePaperRuntime:
             if not self.calendar.covers(now.astimezone(IST).date()):
                 state.last_error = "NSE_CALENDAR_OUT_OF_COVERAGE"
         state.heartbeat_at = now
+        state.runtime_instance_id = self.instance_id
         self.store.commit(state, orders, trades, candles)
         self.state = state
 

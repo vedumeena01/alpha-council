@@ -91,6 +91,9 @@ def test_runtime_fill_costs_heartbeat_and_restart(tmp_path, monkeypatch, config)
         assert order.reserved_cash > order.shares * 100
         assert bot.state.cash == 100_000
         assert read_candles(path, "INFY")[0]["session"] == PRIOR.isoformat()
+        first_heartbeat = read_telemetry(path, now=NOW)
+        assert first_heartbeat["runtime_instance_id"] == bot.instance_id
+        assert first_heartbeat["feed_status"] == "LIVE_FEED_FRESH"
         cycle(bot, 1, tick("INFY", 100, 1))  # The modeled buy price exceeds the limit.
         assert not bot.state.positions
         cycle(bot, 2, tick("INFY", 99, 2))
@@ -104,13 +107,18 @@ def test_runtime_fill_costs_heartbeat_and_restart(tmp_path, monkeypatch, config)
         assert bot.state.positions["INFY"] == position
         cycle(bot, 3, tick("INFY", 118, 2))  # A reconnect cannot replay a consumed venue second.
         status = read_telemetry(path, now=NOW + timedelta(seconds=3))
-        assert status["market_data_freshness"] == "STALE"
-        assert status["runtime_heartbeat"] == "ACTIVE"
-        assert status["market_data_exchange_utc"] == (NOW + timedelta(seconds=2)).isoformat()
+        assert status["market_data_freshness"] == "FEED_UNAVAILABLE"
+        assert status["process_heartbeat_status"] == "ALIVE"
+        assert status["runtime_instance_id"] != first_heartbeat["runtime_instance_id"]
+        assert status["last_market_tick_utc"] == (NOW + timedelta(seconds=2)).isoformat()
         assert not status["entry_enabled"]
         cycle(bot, 4, tick("INFY", 118, 4))  # Protective exit needs fresh data even before history reload.
-        snapshot = read_telemetry(path, now=NOW + timedelta(seconds=4))
-        assert snapshot["telemetry_version"] == 1
+        snapshot = read_telemetry(path, now=NOW + timedelta(seconds=4), candle_limit=1)
+        assert snapshot["contract_version"] == 1
+        assert snapshot["execution_mode"] == "REAL_MARKET_PAPER"
+        assert snapshot["feed_status"] == "LIVE_FEED_FRESH"
+        assert snapshot["latest_ticks"]["INFY"]["timestamp_utc"] == snapshot["last_market_tick_utc"]
+        assert snapshot["candles_by_symbol"]["INFY"][0]["session"] == PRIOR.isoformat()
         assert snapshot["safety"]["read_only"] is True
         assert snapshot["safety"]["real_money_trading_enabled"] is False
         assert snapshot["safety"]["is_synthetic_replay"] is False
@@ -121,7 +129,7 @@ def test_runtime_fill_costs_heartbeat_and_restart(tmp_path, monkeypatch, config)
         assert 115 <= trade["exit_price"] < 118
         assert trade["exit_fee"] > 0
         assert snapshot["portfolio"]["cash_inr"] == pytest.approx(100_000 + trade["net_pnl"])
-    assert read_telemetry(path, now=NOW + timedelta(seconds=30))["runtime_heartbeat"] == "OFFLINE"
+    assert read_telemetry(path, now=NOW + timedelta(seconds=30))["process_heartbeat_status"] == "STALE"
 
 
 def test_stale_symbol_and_disconnect_block_fills_until_full_recovery(tmp_path, monkeypatch):
@@ -137,6 +145,7 @@ def test_stale_symbol_and_disconnect_block_fills_until_full_recovery(tmp_path, m
         cycle(bot, 7, FeedFailure("stream", "StaleMarketData"), tick("INFY", 99, 7))
         assert not bot.state.positions
         assert bot.state.feed_status == "RECONNECTING"
+        assert read_telemetry(path, now=NOW + timedelta(seconds=7))["feed_status"] == "LIVE_FEED_STALE"
         cycle(bot, 8, tick("TCS", 110, 8, venue_delay=8))
         assert not bot.state.positions
         cycle(bot, 9, tick("TCS", 110, 9), tick("INFY", 99, 9))
@@ -197,7 +206,12 @@ def test_pending_orders_and_session_boundary_recover(tmp_path, monkeypatch, conf
         bot.cycle(close_utc - timedelta(milliseconds=1), [received_at_close])
         bot.cycle(close, [received_at_close])
         assert bot.state.orders["INFY"] == pending
-        assert read_telemetry(path, now=close)["runtime_heartbeat"] == "IDLE"
+        idle = read_telemetry(path, now=close)
+        assert idle["process_heartbeat_status"] == "ALIVE"
+        assert idle["process_heartbeat_utc"] == close_utc.isoformat()
+        assert idle["session_open"] is False
+        bot.cycle(close, stopping=True)
+        assert read_telemetry(path, now=close)["process_heartbeat_status"] == "OFFLINE"
     with closing(LiveStore(path, config)) as store:
         bot = LivePaperRuntime(store, config, NseCalendar())
         assert bot.state.orders["INFY"] == pending
@@ -237,7 +251,9 @@ def test_sqlite_writer_lock_and_atomic_failure(tmp_path, config):
         with pytest.raises(sqlite3.IntegrityError):
             store.commit(state, [result, result], [], [])
         assert store.load().cash == 100_000
-        assert read_telemetry(path)["recent_orders"] == []
+        assert store.db.execute("SELECT count(*) FROM live_orders").fetchone()[0] == 0
+        with pytest.raises(ValueError, match="has not recorded"):
+            read_telemetry(path)
     with pytest.raises(ValueError, match="configuration mismatch"):
         LiveStore(path, config.model_copy(update={"initial_capital": 200_000}))
     with pytest.raises(ValueError, match="separate database"):

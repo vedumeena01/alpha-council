@@ -41,23 +41,24 @@ python -m alphacouncil.live telemetry --db live-paper.sqlite3 --candles INFY
 
 ## Dashboard telemetry v1
 
-`alphacouncil.live.telemetry.read_telemetry(Path(...))` returns one consistent committed snapshot. `read_candles(Path(...), symbol, limit=180)` returns observed completed daily candles in ascending session order. The journal retains terminal orders and closed trades in SQLite. The snapshot includes up to 100 rows from each journal.
+`alphacouncil.live.telemetry.read_telemetry(Path(...))` returns one consistent committed snapshot after the first process heartbeat. Pass `candle_limit` to include recent completed candles for each symbol in the same revision. `read_candles(Path(...), symbol, limit=180)` reads the completed candles for one symbol in ascending session order. The journal retains terminal orders and closed trades in SQLite. The snapshot includes up to 100 rows from each journal.
 
 | Field | Meaning |
 | --- | --- |
-| `telemetry_version`, `schema_version` | Contract and SQLite versions, each currently `1` |
+| `contract_version`, `schema_version` | PR #2's runtime contract and the SQLite schema versions, each currently `1` |
 | `checkpoint_revision` | Decimal string identifying the committed snapshot |
-| `safety` | Read-only consumer, simulated execution, real-money execution disabled, and explicit `REAL_MARKET_PAPER` / `DHAN_MARKET_DATA` provenance |
-| `runtime_heartbeat`, `runtime_heartbeat_utc` | `ACTIVE`, `IDLE` or `OFFLINE` plus the persisted runtime timestamp. A heartbeat expires after ten seconds |
-| `market_data_freshness`, `feed_status` | `FRESH`, `STALE` or `UNAVAILABLE`, plus the stream supervisor state |
-| `market_data_exchange_utc`, `market_data_received_utc` | Latest accepted venue and actual receipt timestamps. `quotes` carries both per symbol |
+| `safety` | Read-only consumer, simulated execution, real-money execution disabled, and explicit `REAL_MARKET_PAPER` / `REAL_MARKET_PAPER_RUNTIME` provenance |
+| `runtime_instance_id`, `process_heartbeat_status`, `process_heartbeat_utc` | Per-process ID and persisted heartbeat. Status is `ALIVE`, `STALE` after ten seconds, or `OFFLINE` after a graceful stop |
+| `market_data_freshness`, `feed_status`, `feed_error` | `LIVE_FEED_FRESH`, `LIVE_FEED_STALE` or `FEED_UNAVAILABLE`, with distinct access and throttle failures in `feed_status` |
+| `last_market_tick_utc`, `market_data_received_utc`, `latest_ticks` | Latest accepted venue time, actual receipt time, and both timestamps per symbol |
+| `candles_by_symbol` | Optional completed daily candles from the same SQLite revision |
 | `history_as_of_session`, `history_received_utc` | Latest admitted completed session and its actual receipt time |
 | `session_open`, `entry_enabled`, `last_strategy_evaluation_utc` | Session gate, current entry eligibility and time of the most recent scan |
 | `portfolio`, `risk`, `positions`, `pending_orders`, `recent_orders`, `recent_trades` | Account metrics in INR, risk status and virtual execution records |
 
-Timestamps are ISO 8601 UTC. Missing timestamps are `null`. `portfolio.marks_fresh` distinguishes current valuations from cached ones shown after disconnect. Determine liveness from `runtime_heartbeat_utc` and use the quote timestamps for freshness. `last_checked_utc` belongs to the reader.
+Timestamps are ISO 8601 UTC. Missing market data timestamps are `null`. `portfolio.marks_fresh` distinguishes current valuations from cached ones shown after disconnect. Determine liveness from `process_heartbeat_utc` and use the quote timestamps for freshness. `last_checked_utc` belongs to the reader.
 
-PR #2's FastAPI and TypeScript schemas currently accept synthetic replay and mock preview. Its reader verifies a synthetic fingerprint and regenerates synthetic candles, so its existing `/api/dashboard` cannot consume the live database. A dashboard integration should add a live source backed by the v1 read-only reader, extend the provenance and freshness enums, and display live timestamps and reservations directly. Reuse compatible field names, including `checkpoint_revision`, `runtime_heartbeat`, and `portfolio.mark_to_market_equity_inr`. Keep the replay reader and mock preview on their existing paths. This PR does not change PR #2's frontend or wire the live source into that UI.
+The payload conforms to PR #2's `RealMarketRuntimeTelemetryContract` and reuses its provenance, heartbeat and feed status values. Additional account details include `portfolio.mark_to_market_equity_inr` and `portfolio.reserved_cash_inr`. PR #2 defines `TelemetrySourceAdapter` for dashboard responses. A UI integration can implement that adapter using this read-only source for the live account and keep replay and mock preview on their existing paths. PR #2's current replay reader still serves `/api/dashboard`.
 
 ## Branch integration and verification
 
