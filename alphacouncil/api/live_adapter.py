@@ -49,7 +49,8 @@ _DEFAULT_CANDLE_LIMIT = 500
 
 
 def _parse_iso(ts: str) -> datetime:
-    dt = datetime.fromisoformat(ts)
+    normalized = f"{ts[:-1]}+00:00" if ts.endswith("Z") else ts
+    dt = datetime.fromisoformat(normalized)
     if dt.tzinfo is None:
         return dt.replace(tzinfo=timezone.utc)
     return dt.astimezone(timezone.utc)

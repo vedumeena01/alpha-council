@@ -435,3 +435,10 @@ def test_powershell_launcher_script_syntax():
     assert "alphacouncil.paper_runtime" in text
     assert "alphacouncil.api" in text
     assert "--live-db" in text
+
+
+def test_parse_iso_supports_python310_z_suffix():
+    from alphacouncil.api.live_adapter import _parse_iso
+
+    parsed = _parse_iso("2026-12-09T04:30:00Z")
+    assert parsed == datetime(2026, 12, 9, 4, 30, tzinfo=timezone.utc)
