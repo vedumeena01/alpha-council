@@ -218,7 +218,13 @@ class ForwardPaperTestingEngine:
                 today_date=today_date,
             )
 
-            # B. Evaluate Pending Orders from Prior Days for Fills on Bar t
+            # B. Cancel pending entries if exits have triggered a risk halt.
+            status = self.kill_switch.update_valuation(self.current_equity)
+            if status.is_session_halted or status.is_strategy_frozen:
+                self.pending_orders.clear()
+                circuit_breakers_count += 1
+                continue
+
             self._evaluate_pending_orders_for_fills(
                 universe_data=universe_data,
                 t_idx=t_idx,
@@ -228,6 +234,7 @@ class ForwardPaperTestingEngine:
             # C. Check Drawdown & Circuit Breaker Status
             status = self.kill_switch.update_valuation(self.current_equity)
             if status.is_session_halted or status.is_strategy_frozen:
+                self.pending_orders.clear()
                 circuit_breakers_count += 1
                 continue  # Halt new entries for this day
 
@@ -279,16 +286,17 @@ class ForwardPaperTestingEngine:
                 symbols_to_close.append((symbol, bar.open, reason, gap_slip))
                 continue
 
-            # 3. Intraday Target Hit (High reached target)
-            if bar.high >= pos.target_price:
-                symbols_to_close.append((symbol, pos.target_price, ExitReason.TARGET_HIT, 0.0))
-                continue
-
-            # 4. Intraday Stop-Loss Hit (Low breached stop-loss)
+            # 3. OHLC cannot establish which barrier was touched first.
+            # Conservatively prioritize the stop when both barriers are hit.
             if bar.low <= pos.current_stop_loss:
                 is_trailed = pos.is_risk_free_trailed or (pos.current_stop_loss >= pos.entry_price)
                 reason = ExitReason.TRAILING_STOP_EXIT if is_trailed else ExitReason.STOP_LOSS_HIT
                 symbols_to_close.append((symbol, pos.current_stop_loss, reason, 0.0))
+                continue
+
+            # 4. Intraday Target Hit
+            if bar.high >= pos.target_price:
+                symbols_to_close.append((symbol, pos.target_price, ExitReason.TARGET_HIT, 0.0))
                 continue
 
             # 5. Dynamic Trailing Stop-Loss Ratcheting
@@ -322,6 +330,10 @@ class ForwardPaperTestingEngine:
         expired_symbols = []
 
         for symbol, order in list(self.pending_orders.items()):
+            status = self.kill_switch.update_valuation(self.current_equity)
+            if status.is_session_halted or status.is_strategy_frozen:
+                expired_symbols.extend(self.pending_orders)
+                break
             bar = universe_data[symbol][t_idx]
 
             # 1. Expiration check (unfilled for > 15 sessions)
@@ -339,6 +351,33 @@ class ForwardPaperTestingEngine:
                 # Execution fill price:
                 fill_price = bar.open if bar.open < order.limit_price else order.limit_price
 
+                if self.current_equity <= 0 or not (0 < order.stop_loss < fill_price < order.target_price):
+                    expired_symbols.append(symbol)
+                    continue
+                open_risk_pct = sum(
+                    0.0025 if p.is_risk_free_trailed else
+                    p.shares * max(0.0, p.entry_price - p.current_stop_loss) / self.current_equity
+                    for p in self.active_positions.values()
+                )
+                sector_notional = sum(
+                    p.shares * p.entry_price for p in self.active_positions.values()
+                    if p.sector == order.sector
+                )
+                available = max(0.0, self.current_equity - sum(
+                    p.shares * p.entry_price for p in self.active_positions.values()
+                ))
+                quantity = min(order.shares, int(available // fill_price))
+                risk = self.pre_trade_risk.validate_order(
+                    symbol=symbol, proposed_quantity=quantity, entry_price=fill_price,
+                    current_equity=self.current_equity, is_simulation_mode=True,
+                    current_sector_notional=sector_notional,
+                    current_portfolio_open_risk_pct=open_risk_pct,
+                    stop_loss_price=order.stop_loss,
+                )
+                if not risk.is_approved or risk.adjusted_quantity <= 0:
+                    expired_symbols.append(symbol)
+                    continue
+                quantity = risk.adjusted_quantity
                 self.trade_counter += 1
                 trade_id = f"SIM-TRD-{self.trade_counter:03d}"
 
@@ -351,16 +390,19 @@ class ForwardPaperTestingEngine:
                     current_stop_loss=order.stop_loss,
                     initial_stop_loss=order.stop_loss,
                     target_price=order.target_price,
-                    shares=order.shares,
+                    shares=quantity,
                     trade_score=order.trade_score,
                     freshness_score=order.freshness_score,
                     strength_score=order.strength_score,
                     base_score=order.base_score,
                     sector_support_active=order.sector_support_active,
-                    allocated_risk_inr=order.allocated_risk_inr,
+                    allocated_risk_inr=quantity * (fill_price - order.stop_loss),
                     entry_bar_index=t_idx,
                 )
                 filled_symbols.append(symbol)
+                # Do not credit same-bar targets without intrabar data.
+                if bar.low <= order.stop_loss:
+                    self._close_position(symbol, order.stop_loss, ExitReason.STOP_LOSS_HIT, today_date)
 
         for sym in filled_symbols:
             self.pending_orders.pop(sym, None)
@@ -377,6 +419,9 @@ class ForwardPaperTestingEngine:
         Scans universe on Bar t close for fresh Demand Zones sitting below current price.
         Validates risk through PreTradeRiskEngine and stages a PendingLimitOrder at Proximal Line.
         """
+        if self.current_equity <= 0:
+            return
+
         # Calculate current open portfolio risk
         open_risk_pct = sum(
             (pos.shares * abs(pos.entry_price - pos.current_stop_loss)) / self.current_equity
@@ -454,6 +499,9 @@ class ForwardPaperTestingEngine:
                 stop_loss = round(entry_price - (0.75 * curr_bar.atr14), 2)
                 stop_distance = abs(entry_price - stop_loss)
 
+            if not (0 < stop_loss < entry_price) or stop_distance <= 0:
+                continue
+
             target_price = round(entry_price + (2.5 * stop_distance), 2)  # 2.5:1 Target RRR
 
             # Base Position Sizing: 1.0% Risk per trade
@@ -474,6 +522,7 @@ class ForwardPaperTestingEngine:
                 proposed_quantity=base_qty,
                 entry_price=entry_price,
                 current_equity=self.current_equity,
+                is_simulation_mode=True,
                 current_sector_notional=current_sector_notional,
                 current_portfolio_open_risk_pct=open_risk_pct,
                 stop_loss_price=stop_loss,
