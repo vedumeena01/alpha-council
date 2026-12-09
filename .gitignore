@@ -39,6 +39,14 @@ pack_zip.py
 calc_stats.py
 update_consolidated.py
 
+# Local paper accounts and credentials
+*.paper.local.json
+*.sqlite3
+*.sqlite3-wal
+*.sqlite3-shm
+.env
+.env.*
+
 # IDE & OS
 .vscode/
 .idea/
@@ -46,3 +54,11 @@ update_consolidated.py
 *.swo
 .DS_Store
 Thumbs.db
+
+# Frontend & Local Runtime Artifacts
+frontend/node_modules/
+frontend/dist/
+*.tsbuildinfo
+*.sqlite3
+*.sqlite
+STOP_PAPER_REPLAY
