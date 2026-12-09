@@ -37,7 +37,7 @@ const VALID_TABS: readonly NavTab[] = [
 function initialSourceMode(): SourceQueryMode {
   if (typeof window === 'undefined') return 'auto';
   const param = new URLSearchParams(window.location.search).get('source');
-  if (param === 'mock' || param === 'sqlite' || param === 'auto') {
+  if (param === 'live' || param === 'mock' || param === 'sqlite' || param === 'auto') {
     return param;
   }
   return 'auto';
@@ -520,14 +520,20 @@ export function App() {
             className="flex flex-col gap-3 rounded-xl border border-rose-500/40 bg-rose-950/25 px-4 py-3 text-xs text-rose-100 sm:flex-row sm:items-center sm:justify-between"
           >
             <div>
-              <strong className="font-mono text-rose-300">NO SQLITE CHECKPOINT CONNECTED:</strong>{' '}
-              No checkpoint database was found at{' '}
+              <strong className="font-mono text-rose-300">
+                {sourceMode === 'live'
+                  ? 'NO REAL-MARKET PAPER RUNTIME CONNECTED:'
+                  : 'NO SQLITE CHECKPOINT CONNECTED:'}
+              </strong>{' '}
+              No initialized SQLite database was found at{' '}
               <code className="rounded bg-black/40 px-1.5 py-0.5 font-mono">
                 {snapshot.connection.sqlite_path}
               </code>
-              . Automatic mock fallback is disabled — start{' '}
+              . Automatic mock/synthetic fallback is disabled — start{' '}
               <code className="rounded bg-black/40 px-1.5 py-0.5 font-mono">
-                python -m alphacouncil.paper_runtime --db {snapshot.connection.sqlite_path}
+                {sourceMode === 'live'
+                  ? `python -m alphacouncil.live run --config <config.json> --db ${snapshot.connection.sqlite_path}`
+                  : `python -m alphacouncil.paper_runtime --db ${snapshot.connection.sqlite_path}`}
               </code>{' '}
               or explicitly select Mock Preview.
             </div>

@@ -1033,4 +1033,112 @@ describe('Alpha Council V2 Dashboard', () => {
     expect(screen.getByTestId('poll-toggle-button')).toHaveTextContent('LIVE 5s');
     expect(screen.queryByTestId('replay-completed-badge')).not.toBeInTheDocument();
   });
+
+  it('switches cleanly across Real Market, SQLite Replay, and Mock Preview while surfacing live timestamps and errors', async () => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes('/api/charts/')) {
+        const isMock = url.includes('source=mock');
+        const isLive = url.includes('source=live');
+        if (isLive) {
+          const liveChart = makeChart('live-rev-9', false);
+          liveChart.safety.execution_mode = 'REAL_MARKET_PAPER';
+          liveChart.safety.data_source = 'REAL_MARKET_PAPER_RUNTIME';
+          liveChart.safety.is_synthetic_replay = false;
+          liveChart.safety.mode_label = 'PAPER TRADING • DHAN MARKET DATA';
+          liveChart.session = '2026-12-09';
+          liveChart.candles[0].session = '2026-12-08';
+          liveChart.candles[1].session = '2026-12-09';
+          liveChart.candles[0].upper_circuit = null;
+          liveChart.candles[0].lower_circuit = null;
+          liveChart.candles[1].upper_circuit = null;
+          liveChart.candles[1].lower_circuit = null;
+          return new Response(JSON.stringify(liveChart), { status: 200 });
+        }
+        return new Response(
+          JSON.stringify(makeChart(isMock ? 'mock-idx110' : 'idx121-testrev', isMock)),
+          { status: 200 }
+        );
+      }
+
+      if (url.includes('source=mock')) {
+        return new Response(JSON.stringify(makeSnapshot(true)), { status: 200 });
+      }
+
+      if (url.includes('source=live')) {
+        const liveSnap = makeSnapshot(false);
+        liveSnap.safety.execution_mode = 'REAL_MARKET_PAPER';
+        liveSnap.safety.data_source = 'REAL_MARKET_PAPER_RUNTIME';
+        liveSnap.safety.is_synthetic_replay = false;
+        liveSnap.safety.mode_label = 'PAPER TRADING • DHAN MARKET DATA';
+        liveSnap.portfolio.marks_fresh = false;
+        liveSnap.connection.is_replay_mode = false;
+        liveSnap.connection.replay_completed = false;
+        liveSnap.connection.checkpoint_revision = 'live-rev-9';
+        liveSnap.connection.checkpoint_activity = 'IDLE_OR_PAUSED';
+        liveSnap.connection.checkpoint_activity_inferred = false;
+        liveSnap.connection.activity_source = 'PROCESS_HEARTBEAT';
+        liveSnap.connection.process_heartbeat_status = 'STALE';
+        liveSnap.connection.process_heartbeat_utc = '2026-12-09T09:59:50Z';
+        liveSnap.connection.market_data_freshness = 'LIVE_FEED_STALE';
+        liveSnap.connection.feed_status = 'LIVE_FEED_STALE';
+        liveSnap.connection.stream_state = 'RECONNECTING';
+        liveSnap.connection.market_data_error = 'stream: MarketDataUnavailable';
+        liveSnap.connection.last_market_tick_utc = '2026-12-09T09:59:40Z';
+        liveSnap.connection.market_data_received_utc = '2026-12-09T09:59:41Z';
+        liveSnap.connection.history_as_of_session = '2026-12-08';
+        liveSnap.connection.history_received_utc = '2026-12-09T03:45:02Z';
+        liveSnap.connection.session_open = true;
+        liveSnap.connection.entry_enabled = false;
+        liveSnap.connection.marks_fresh = false;
+        liveSnap.connection.current_session = '2026-12-09';
+        return new Response(JSON.stringify(liveSnap), { status: 200 });
+      }
+
+      return new Response(JSON.stringify(makeSnapshot(false)), { status: 200 });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    render(<App />);
+    await waitFor(() => {
+      expect(screen.getByTestId('mode-badge')).toHaveTextContent('PAPER TRADING • SYNTHETIC REPLAY');
+    });
+
+    // Switch explicitly to Real Market Paper Trading
+    fireEvent.click(screen.getByRole('button', { name: 'Real Market' }));
+    await waitFor(() => {
+      expect(screen.getByTestId('mode-badge')).toHaveTextContent(
+        'PAPER TRADING • DHAN MARKET DATA'
+      );
+    });
+    expect(window.location.search).toContain('source=live');
+    expect(screen.getByTestId('session-gate-badge')).toHaveTextContent('SESSION: OPEN');
+    expect(screen.getByTestId('process-heartbeat-badge')).toHaveTextContent('PROC: STALE');
+    expect(screen.getByTestId('market-data-freshness-badge')).toHaveTextContent('DATA: FEED STALE');
+    expect(screen.getByTestId('market-data-error-banner')).toHaveTextContent(
+      'stream: MarketDataUnavailable'
+    );
+    expect(screen.getByText('CACHED MARKS')).toBeInTheDocument();
+
+    // Verify Logs & Connection tab shows exchange vs receipt UTC timestamps and runtime session info
+    fireEvent.click(screen.getByRole('button', { name: 'Logs & Connection' }));
+    expect(screen.getByTestId('live-session-status-card')).toHaveTextContent('RECONNECTING');
+    expect(screen.getByTestId('exchange-tick-utc')).toHaveTextContent('2026-12-09T09:59:40Z');
+    expect(screen.getByTestId('receipt-tick-utc')).toHaveTextContent('2026-12-09T09:59:41Z');
+
+    // Switch back cleanly to SQLite Synthetic Replay and then Mock Preview
+    fireEvent.click(screen.getByRole('button', { name: 'SQLite' }));
+    await waitFor(() => {
+      expect(screen.getByTestId('mode-badge')).toHaveTextContent('PAPER TRADING • SYNTHETIC REPLAY');
+    });
+    expect(window.location.search).toContain('source=sqlite');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Mock Preview' }));
+    await waitFor(() => {
+      expect(screen.getByTestId('mode-badge')).toHaveTextContent(
+        'MOCK DATA PREVIEW • PAPER TRADING ONLY'
+      );
+    });
+    expect(window.location.search).toContain('source=mock');
+  });
 });

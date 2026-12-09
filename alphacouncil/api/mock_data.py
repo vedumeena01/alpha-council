@@ -610,6 +610,7 @@ def scan_signals_for_universe(
     active_symbols: set[str],
     pending_symbols: set[str],
     is_mock: bool,
+    live_prices: Optional[Dict[str, Optional[float]]] = None,
 ) -> List[TradingSignalItem]:
     """Read-only DemandSupplyEngine zone scan matching paper_trader scoring rules."""
     import numpy as np
@@ -627,6 +628,9 @@ def scan_signals_for_universe(
         closes = np.array([b.close for b in bars])
         atrs = np.array([b.atr14 for b in bars])
         curr_bar = bars[-1]
+        observed_price: Optional[float] = (
+            live_prices.get(symbol) if live_prices is not None else curr_bar.close
+        )
         sma20 = round(float(np.mean(closes[-20:])), 2)
         trend_5d_up = bool(curr_bar.close >= opens[-5]) if len(opens) >= 5 else False
         sector = STOCK_TO_SECTOR_LOOKUP.get(symbol, SectorName.NIFTY_AUTO.value)
@@ -654,7 +658,7 @@ def scan_signals_for_universe(
                     symbol=symbol,
                     sector=sector,
                     session=curr_bar.timestamp,
-                    current_price=curr_bar.close,
+                    current_price=observed_price,
                     atr14=curr_bar.atr14,
                     sma20=sma20,
                     trend_5d_up=trend_5d_up,
@@ -681,7 +685,11 @@ def scan_signals_for_universe(
             stop_loss = round(entry_price - (0.75 * curr_bar.atr14), 2)
             stop_dist = abs(entry_price - stop_loss)
         target_price = round(entry_price + (2.5 * stop_dist), 2)
-        dist_pct = round(((curr_bar.close - entry_price) / curr_bar.close) * 100.0, 2)
+        dist_pct = (
+            round(((observed_price - entry_price) / observed_price) * 100.0, 2)
+            if observed_price is not None and observed_price > 0
+            else None
+        )
 
         if symbol in active_symbols:
             status = "IN_POSITION"
@@ -691,10 +699,16 @@ def scan_signals_for_universe(
             rationale = f"Limit buy staged at proximal ₹{entry_price:,.2f} (Score {total_score:.1f}/7)."
         elif total_score >= 6.5 and stop_loss > 0:
             status = "ACTIONABLE_SETUP"
-            rationale = (
-                f"Fresh {candidate.zone_type.value} {dist_pct:.1f}% below CMP; "
-                f"Score {total_score:.1f}/7 passes >= 6.5 threshold."
-            )
+            if dist_pct is not None:
+                rationale = (
+                    f"Fresh {candidate.zone_type.value} {dist_pct:.1f}% below CMP; "
+                    f"Score {total_score:.1f}/7 passes >= 6.5 threshold."
+                )
+            else:
+                rationale = (
+                    f"Fresh {candidate.zone_type.value} @ ₹{entry_price:,.2f} "
+                    f"(Score {total_score:.1f}/7 passes >= 6.5 threshold; live quote pending)."
+                )
         else:
             status = "BELOW_THRESHOLD"
             rationale = f"Fresh demand found but Score {total_score:.1f}/7 < 6.5 baseline."
@@ -704,7 +718,7 @@ def scan_signals_for_universe(
                 symbol=symbol,
                 sector=sector,
                 session=curr_bar.timestamp,
-                current_price=curr_bar.close,
+                current_price=observed_price,
                 atr14=curr_bar.atr14,
                 sma20=sma20,
                 trend_5d_up=trend_5d_up,
@@ -869,6 +883,7 @@ def build_symbol_chart_payload(
     warnings: List[str],
     checkpoint_revision: Optional[str] = None,
     replay_completed: bool = False,
+    include_circuits: bool = True,
 ) -> SymbolChartResponse:
     """Assembles OHLCV bars, demand/supply zones, active levels, and trade markers."""
     import numpy as np
@@ -887,8 +902,8 @@ def build_symbol_chart_payload(
             low=b.low,
             close=b.close,
             volume=b.volume,
-            upper_circuit=b.upper_circuit,
-            lower_circuit=b.lower_circuit,
+            upper_circuit=b.upper_circuit if include_circuits else None,
+            lower_circuit=b.lower_circuit if include_circuits else None,
             atr14=b.atr14,
             adv20=b.adv20,
         )

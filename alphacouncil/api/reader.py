@@ -13,9 +13,18 @@ import os
 from pathlib import Path
 import sqlite3
 import time
-from typing import Any, Dict, List, Literal, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 from alphacouncil.alpha.sector_engine import STOCK_TO_SECTOR_LOOKUP, SectorName
+from alphacouncil.api.errors import (
+    CheckpointReadError,
+    CheckpointValidationError,
+    RevisionMismatchError,
+    SourceMode,
+    build_disconnected_snapshot,
+    sqlite_has_table,
+)
+from alphacouncil.api.live_adapter import LiveTelemetryAdapter
 from alphacouncil.api.mock_data import (
     build_mock_chart,
     build_mock_dashboard,
@@ -34,8 +43,6 @@ from alphacouncil.api.schemas import (
     PendingOrderItem,
     PortfolioOverviewResponse,
     RiskAuditLogItem,
-    RiskLimitsSummary,
-    RiskPanelResponse,
     SafetyMetadata,
     SymbolChartResponse,
     TradeHistoryItem,
@@ -44,14 +51,13 @@ from alphacouncil.api.schemas import (
 from alphacouncil.data.feed import Bar, MarketDataFeed
 from alphacouncil.paper_runtime import DEFAULT_SYMBOLS, SCHEMA_VERSION, _json
 
-SourceMode = Literal["auto", "sqlite", "mock"]
-
 
 @dataclass(frozen=True)
 class ReplayConfig:
-    """Configuration matching the PaperReplayRuntime database parameters."""
+    """Configuration matching replay and real-market SQLite database parameters."""
 
     db_path: str = "paper_replay.sqlite3"
+    live_db_path: str = "live_paper.sqlite3"
     equity: float = 100_000.0
     seed: int = 42
     bars: int = 150
@@ -67,6 +73,7 @@ class ReplayConfig:
         )
         return cls(
             db_path=os.getenv("ALPHACOUNCIL_DB_PATH", "paper_replay.sqlite3"),
+            live_db_path=os.getenv("ALPHACOUNCIL_LIVE_DB_PATH", "live_paper.sqlite3"),
             equity=float(os.getenv("ALPHACOUNCIL_REPLAY_EQUITY", "100000.0")),
             seed=int(os.getenv("ALPHACOUNCIL_REPLAY_SEED", "42")),
             bars=int(os.getenv("ALPHACOUNCIL_REPLAY_BARS", "150")),
@@ -111,34 +118,6 @@ def _cached_universe_and_fingerprint(
         for eq_val in equity_variants
     )
     return fingerprints, data
-
-
-class CheckpointReadError(RuntimeError):
-    """Raised when an existing SQLite checkpoint cannot be read cleanly."""
-
-    def __init__(self, message: str, status_code: int = 503):
-        super().__init__(message)
-        self.status_code = status_code
-
-
-class CheckpointValidationError(ValueError):
-    """Raised when checkpoint schema, mode, cursor bounds, or numeric fields are invalid."""
-
-    def __init__(self, message: str, status_code: int = 500):
-        super().__init__(message)
-        self.status_code = status_code
-
-
-class RevisionMismatchError(RuntimeError):
-    """Raised when chart request revision disagrees with the current checkpoint revision."""
-
-    def __init__(self, expected: str, actual: str):
-        super().__init__(
-            f"Checkpoint revision mismatch: expected '{expected}', actual '{actual}'."
-        )
-        self.expected = expected
-        self.actual = actual
-        self.status_code = 409
 
 
 @dataclass(frozen=True)
@@ -416,6 +395,13 @@ def _read_sqlite_checkpoint(db_path: Path) -> _CheckpointReadResult:
         except CheckpointValidationError:
             raise
         except sqlite3.OperationalError as exc:
+            if "no such table: checkpoint" in str(exc).lower() and sqlite_has_table(
+                db_path, "live_checkpoint"
+            ):
+                raise CheckpointValidationError(
+                    f"Database '{db_path}' uses real-market live telemetry schema ('live_checkpoint'), "
+                    "not synthetic replay ('checkpoint')."
+                ) from exc
             last_error = f"Unable to read checkpoint table in read-only mode: {exc}"
             if attempt < len(retry_delays):
                 time.sleep(retry_delays[attempt])
@@ -431,120 +417,42 @@ def _read_sqlite_checkpoint(db_path: Path) -> _CheckpointReadResult:
 
 
 def _disconnected_snapshot(config: ReplayConfig, warnings: List[str]) -> DashboardSnapshotResponse:
-    now_iso = datetime.now(timezone.utc).isoformat()
-    safety = SafetyMetadata(
-        execution_mode="DISCONNECTED",
-        data_source="NONE",
-        is_mock=False,
-        is_synthetic_replay=False,
-        is_simulation=True,
-        mode_label="DISCONNECTED • PAPER TRADING ONLY",
-        safety_notice=(
-            "NO SQLITE CHECKPOINT CONNECTED • READ-ONLY MODE • "
-            "REAL-MONEY EXECUTION DISABLED"
-        ),
-    )
-    connection = ConnectionStatusResponse(
-        connection_status="DISCONNECTED",
-        sqlite_path=config.db_path,
+    return build_disconnected_snapshot(
+        config.db_path,
+        warnings,
         sqlite_exists=Path(config.db_path).exists(),
-        sqlite_read_only_mode=True,
-        checkpoint_activity="UNAVAILABLE",
-        checkpoint_activity_inferred=False,
-        activity_source="NONE",
-        process_heartbeat_status="OFFLINE",
-        market_data_freshness="UNAVAILABLE",
-        market_data_provider="Not Connected (Run paper_runtime.py or switch to Mock Preview)",
-        last_checked_utc=now_iso,
-        warnings=warnings,
-        safety=safety,
-    )
-    portfolio = PortfolioOverviewResponse(
-        starting_capital_inr=None,
-        realized_equity_inr=0.0,
-        unrealized_pnl_inr=0.0,
-        mark_to_market_equity_inr=0.0,
-        peak_equity_inr=0.0,
-        deployed_notional_inr=0.0,
-        current_market_exposure_inr=0.0,
-        available_cash_inr=0.0,
-        cash_utilization_pct=0.0,
-        gross_realized_pnl_inr=0.0,
-        total_friction_inr=0.0,
-        net_realized_pnl_inr=0.0,
-        net_total_pnl_inr=None,
-        return_on_starting_capital_pct=None,
-        open_positions_count=0,
-        pending_orders_count=0,
-        closed_trades_count=0,
-        winning_trades_count=0,
-        losing_trades_count=0,
-        win_rate_pct=0.0,
-        profit_factor=None,
-        average_realized_rrr=0.0,
-        max_drawdown_pct=0.0,
-        gap_down_events_count=0,
-        total_gap_slippage_inr=0.0,
-        equity_curve=[],
-        safety=safety,
-    )
-    kill_switch = KillSwitchStatus(
-        status_label="NOMINAL",
-        is_session_halted=False,
-        is_strategy_frozen=False,
-        intraday_hwm=0.0,
-        monthly_hwm=0.0,
-        current_equity=0.0,
-        intraday_drawdown_pct=0.0,
-        monthly_drawdown_pct=0.0,
-        halted_sessions=0,
-        action_taken="DISCONNECTED: Waiting for SQLite checkpoint database.",
-        audit_log=[],
-        safety=safety,
-    )
-    risk = RiskPanelResponse(
-        kill_switch=kill_switch,
-        limits=RiskLimitsSummary(),
-        safety=safety,
-    )
-    logs = [
-        BotActivityLogItem(
-            id="RUNTIME-DISCONNECTED",
-            session="N/A",
-            timestamp_iso=now_iso,
-            category="RUNTIME",
-            severity="WARN",
-            symbol=None,
-            title="SQLite Checkpoint Disconnected",
-            message=warnings[0] if warnings else "No checkpoint available.",
-            source="REPLAY_ENGINE_DERIVED",
-            is_mock=False,
-        )
-    ]
-    return DashboardSnapshotResponse(
-        safety=safety,
-        connection=connection,
-        portfolio=portfolio,
-        active_positions=[],
-        pending_orders=[],
-        trade_history=[],
-        signals=[],
-        risk=risk,
-        logs=logs,
-        default_chart_symbol=None,
-        charts_available=[],
+        target_mode="replay",
     )
 
 
 class ReadOnlyCheckpointService:
-    """Provides strictly read-only inspection of PaperReplayRuntime SQLite checkpoints."""
+    """Routes read-only telemetry across live market, synthetic replay, and mock preview."""
 
     def __init__(self, config: ReplayConfig):
         self.config = config
 
+    def _resolve_live_db_path(self) -> Tuple[Path, bool]:
+        live_path = Path(self.config.live_db_path)
+        if sqlite_has_table(live_path, "live_checkpoint"):
+            return live_path, True
+        replay_path = Path(self.config.db_path)
+        if not live_path.exists() and sqlite_has_table(replay_path, "live_checkpoint"):
+            return replay_path, True
+        return live_path, False
+
+    def _live_adapter(self, db_path: Optional[Path] = None) -> LiveTelemetryAdapter:
+        target = db_path if db_path is not None else self._resolve_live_db_path()[0]
+        return LiveTelemetryAdapter(target)
+
     def get_dashboard(self, source: SourceMode = "auto") -> DashboardSnapshotResponse:
         if source == "mock":
             return build_mock_dashboard(self.config.db_path)
+        if source == "live":
+            return self._live_adapter().get_dashboard(source="live")
+        if source == "auto":
+            live_path, has_live = self._resolve_live_db_path()
+            if has_live:
+                return self._live_adapter(live_path).get_dashboard(source="auto")
 
         db_path = Path(self.config.db_path)
         read_res = _read_sqlite_checkpoint(db_path)
@@ -599,6 +507,18 @@ class ReadOnlyCheckpointService:
                     actual=mock_chart.checkpoint_revision or "mock",
                 )
             return mock_chart
+
+        if source == "live":
+            return self._live_adapter().get_symbol_chart(
+                symbol=symbol, source="live", revision=revision
+            )
+
+        if source == "auto":
+            live_path, has_live = self._resolve_live_db_path()
+            if has_live:
+                return self._live_adapter(live_path).get_symbol_chart(
+                    symbol=symbol, source="auto", revision=revision
+                )
 
         db_path = Path(self.config.db_path)
         read_res = _read_sqlite_checkpoint(db_path)

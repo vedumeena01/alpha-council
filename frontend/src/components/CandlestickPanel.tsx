@@ -341,7 +341,11 @@ export function CandlestickPanel({
                 : 'bg-cyan-500/15 text-cyan-300 ring-1 ring-cyan-500/30'
             }`}
           >
-            {isMock ? 'MOCK OHLCV PREVIEW' : 'SYNTHETIC REPLAY OHLCV'}
+            {isMock
+              ? 'MOCK OHLCV PREVIEW'
+              : syncedChart?.safety.execution_mode === 'REAL_MARKET_PAPER'
+                ? 'REAL NSE OHLCV'
+                : 'SYNTHETIC REPLAY OHLCV'}
           </span>
           {isStale && (
             <span
@@ -462,9 +466,11 @@ export function CandlestickPanel({
           <span className="text-slate-400">
             ATR14 <strong className="text-slate-200">{displayBar.atr14.toFixed(2)}</strong>
           </span>
-          <span className="text-slate-500">
-            Bands: {formatInr(displayBar.lower_circuit)} – {formatInr(displayBar.upper_circuit)}
-          </span>
+          {displayBar.lower_circuit !== null && displayBar.upper_circuit !== null && (
+            <span className="text-slate-500">
+              Bands: {formatInr(displayBar.lower_circuit)} – {formatInr(displayBar.upper_circuit)}
+            </span>
+          )}
         </div>
       )}
 

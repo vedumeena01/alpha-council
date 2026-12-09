@@ -58,11 +58,14 @@ export function ConnectionAndLogsPanel({
 
   const isConnected = !isStale && connection.connection_status === 'CONNECTED';
   const isMock = !isStale && connection.connection_status === 'MOCK_PREVIEW';
+  const isRealMarketMode = !isMock && connection.activity_source === 'PROCESS_HEARTBEAT';
   const badgeLabel = isStale
     ? 'RECONNECTING (STALE)'
-    : connection.is_replay_mode && connection.replay_completed
-      ? 'CONNECTED • REPLAY COMPLETED'
-      : connection.connection_status;
+    : isRealMarketMode
+      ? `CONNECTED • ${connection.feed_status ?? connection.market_data_freshness}`
+      : connection.is_replay_mode && connection.replay_completed
+        ? 'CONNECTED • REPLAY COMPLETED'
+        : connection.connection_status;
 
   const activityLabel = isStale ? 'UNAVAILABLE' : connection.checkpoint_activity;
   const ageSuffix =
@@ -106,33 +109,64 @@ export function ConnectionAndLogsPanel({
         </div>
 
         <div className="space-y-2.5 text-xs">
-          <div className="rounded-lg border border-slate-800 bg-[#090e18] p-3 font-mono">
-            <div className="flex items-center justify-between text-slate-400">
-              <span>
-                {connection.is_replay_mode && connection.replay_completed
-                  ? 'Replay Status (REPLAY COMPLETED)'
-                  : 'Replay Cursor Progress'}
-              </span>
-              <span className="text-cyan-300">
-                {connection.replay_cursor_index} / {connection.replay_total_bars} bars (
-                {progressPct}%)
-              </span>
+          {!isRealMarketMode ? (
+            <div className="rounded-lg border border-slate-800 bg-[#090e18] p-3 font-mono">
+              <div className="flex items-center justify-between text-slate-400">
+                <span>
+                  {connection.is_replay_mode && connection.replay_completed
+                    ? 'Replay Status (REPLAY COMPLETED)'
+                    : 'Replay Cursor Progress'}
+                </span>
+                <span className="text-cyan-300">
+                  {connection.replay_cursor_index} / {connection.replay_total_bars} bars (
+                  {progressPct}%)
+                </span>
+              </div>
+              <div className="mt-2 h-2 w-full overflow-hidden rounded-full bg-slate-800">
+                <div
+                  className={`h-full rounded-full ${
+                    isStale
+                      ? 'bg-rose-500'
+                      : isMock
+                        ? 'bg-amber-400'
+                        : connection.replay_completed
+                          ? 'bg-sky-400'
+                          : 'bg-cyan-400'
+                  }`}
+                  style={{ width: `${progressPct}%` }}
+                />
+              </div>
             </div>
-            <div className="mt-2 h-2 w-full overflow-hidden rounded-full bg-slate-800">
-              <div
-                className={`h-full rounded-full ${
-                  isStale
-                    ? 'bg-rose-500'
-                    : isMock
-                      ? 'bg-amber-400'
-                      : connection.replay_completed
-                        ? 'bg-sky-400'
-                        : 'bg-cyan-400'
-                }`}
-                style={{ width: `${progressPct}%` }}
-              />
+          ) : (
+            <div
+              data-testid="live-session-status-card"
+              className="rounded-lg border border-slate-800 bg-[#090e18] p-3 font-mono"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2 text-slate-300">
+                <span>
+                  Session:{' '}
+                  <strong className={connection.session_open ? 'text-emerald-300' : 'text-amber-300'}>
+                    {connection.current_session} ({connection.session_open ? 'OPEN' : 'CLOSED'})
+                  </strong>
+                </span>
+                <span>
+                  Entries:{' '}
+                  <strong className={connection.entry_enabled ? 'text-emerald-300' : 'text-amber-300'}>
+                    {connection.entry_enabled ? 'ENABLED' : 'GATED'}
+                  </strong>{' '}
+                  • Marks:{' '}
+                  <strong className={connection.marks_fresh ? 'text-emerald-300' : 'text-amber-300'}>
+                    {connection.marks_fresh ? 'FRESH' : 'CACHED/UNAVAILABLE'}
+                  </strong>
+                </span>
+              </div>
+              <div className="mt-1.5 text-[11px] text-slate-400">
+                Stream State: <span className="text-cyan-300">{connection.stream_state ?? 'UNKNOWN'}</span>{' '}
+                • Runtime ID:{' '}
+                <span className="text-slate-200">{connection.runtime_instance_id ?? '—'}</span>
+              </div>
             </div>
-          </div>
+          )}
 
           <dl className="grid grid-cols-1 gap-2 font-mono text-[11px] sm:grid-cols-2">
             <div className="rounded-lg border border-slate-800/80 bg-[#090e18] p-2.5">
@@ -154,25 +188,37 @@ export function ConnectionAndLogsPanel({
                 )
               </dd>
             </div>
-            <div className="rounded-lg border border-slate-800/80 bg-[#090e18] p-2.5">
-              <dt className="text-slate-500">Inferred Checkpoint Activity (mtime)</dt>
-              <dd className="mt-0.5 text-slate-200">
-                <strong
-                  className={
-                    activityLabel === 'RECENTLY_UPDATED'
-                      ? 'text-cyan-300'
-                      : activityLabel === 'COMPLETED'
-                        ? 'text-sky-300'
-                        : activityLabel === 'MOCK'
-                          ? 'text-amber-300'
-                          : 'text-slate-300'
-                  }
-                >
-                  {activityLabel}
-                </strong>
-                <span className="text-slate-500">{ageSuffix}</span>
-              </dd>
-            </div>
+            {!isRealMarketMode ? (
+              <div className="rounded-lg border border-slate-800/80 bg-[#090e18] p-2.5">
+                <dt className="text-slate-500">Inferred Checkpoint Activity (mtime)</dt>
+                <dd className="mt-0.5 text-slate-200">
+                  <strong
+                    className={
+                      activityLabel === 'RECENTLY_UPDATED'
+                        ? 'text-cyan-300'
+                        : activityLabel === 'COMPLETED'
+                          ? 'text-sky-300'
+                          : activityLabel === 'MOCK'
+                            ? 'text-amber-300'
+                            : 'text-slate-300'
+                    }
+                  >
+                    {activityLabel}
+                  </strong>
+                  <span className="text-slate-500">{ageSuffix}</span>
+                </dd>
+              </div>
+            ) : (
+              <div className="rounded-lg border border-slate-800/80 bg-[#090e18] p-2.5">
+                <dt className="text-slate-500">History As-Of &amp; Strategy Eval</dt>
+                <dd className="mt-0.5 text-slate-200">
+                  <strong className="text-cyan-300">{connection.history_as_of_session ?? 'Pending'}</strong>
+                  {connection.last_strategy_evaluation_utc
+                    ? ` (Eval: ${connection.last_strategy_evaluation_utc})`
+                    : ''}
+                </dd>
+              </div>
+            )}
             <div className="rounded-lg border border-slate-800/80 bg-[#090e18] p-2.5">
               <dt className="text-slate-500">Process Heartbeat</dt>
               <dd className="mt-0.5 text-slate-300">
@@ -186,8 +232,32 @@ export function ConnectionAndLogsPanel({
             </div>
             <div className="rounded-lg border border-slate-800/80 bg-[#090e18] p-2.5">
               <dt className="text-slate-500">Market-Data Freshness</dt>
-              <dd className="mt-0.5 text-cyan-300">{connection.market_data_freshness}</dd>
+              <dd className="mt-0.5 text-cyan-300">
+                {connection.feed_status ?? connection.market_data_freshness}
+              </dd>
             </div>
+            {isRealMarketMode && (
+              <>
+                <div className="rounded-lg border border-slate-800/80 bg-[#090e18] p-2.5">
+                  <dt className="text-slate-500">Exchange Tick Timestamp (UTC)</dt>
+                  <dd className="mt-0.5 truncate text-slate-200" data-testid="exchange-tick-utc">
+                    {connection.last_market_tick_utc ?? '—'}
+                  </dd>
+                </div>
+                <div className="rounded-lg border border-slate-800/80 bg-[#090e18] p-2.5">
+                  <dt className="text-slate-500">Tick Receipt Timestamp (UTC)</dt>
+                  <dd className="mt-0.5 truncate text-slate-200" data-testid="receipt-tick-utc">
+                    {connection.market_data_received_utc ?? '—'}
+                  </dd>
+                </div>
+                <div className="rounded-lg border border-slate-800/80 bg-[#090e18] p-2.5 sm:col-span-2">
+                  <dt className="text-slate-500">History Receipt Timestamp (UTC)</dt>
+                  <dd className="mt-0.5 truncate text-slate-300">
+                    {connection.history_received_utc ?? '—'}
+                  </dd>
+                </div>
+              </>
+            )}
             <div className="rounded-lg border border-slate-800/80 bg-[#090e18] p-2.5">
               <dt className="text-slate-500">API Latency &amp; Revision</dt>
               <dd className="mt-0.5 truncate text-sky-300" title={connection.checkpoint_revision ?? undefined}>

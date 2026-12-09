@@ -93,7 +93,14 @@ export function PortfolioKpiGrid({
         {/* Card 3: Unrealized P&L & Cash */}
         <div className="rounded-xl border border-slate-800 bg-[#0d131f] p-4">
           <div className="flex items-center justify-between text-xs text-slate-400">
-            <span>Unrealized &amp; Cash</span>
+            <span>
+              Unrealized &amp; Cash
+              {!isMock && portfolio.marks_fresh === false && (
+                <span className="ml-1.5 rounded bg-amber-500/20 px-1 py-0.5 font-mono text-[9px] font-bold text-amber-300">
+                  CACHED MARKS
+                </span>
+              )}
+            </span>
             <Layers className="h-4 w-4 text-sky-400" />
           </div>
           <div

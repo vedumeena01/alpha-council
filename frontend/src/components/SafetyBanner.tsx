@@ -57,7 +57,13 @@ const NAV_TABS: { id: NavTab; label: string }[] = [
   { id: 'logs', label: 'Logs & Connection' },
 ];
 
-function formatMarketDataTag(freshness: MarketDataFreshness): string {
+function formatMarketDataTag(freshness: MarketDataFreshness, feedStatus?: string | null): string {
+  if (feedStatus === 'ACCESS_ERROR') {
+    return 'DATA: ACCESS ERROR';
+  }
+  if (feedStatus === 'RATE_LIMITED') {
+    return 'DATA: RATE LIMITED';
+  }
   switch (freshness) {
     case 'SYNTHETIC_REPLAY_ACTIVE':
       return 'DATA: SYNTHETIC (ACTIVE WRITES)';
@@ -111,6 +117,7 @@ export function SafetyBanner({
   apiLatencyMs,
 }: SafetyBannerProps) {
   const isMock = safety.is_mock;
+  const isRealMarketMode = !isMock && safety.execution_mode === 'REAL_MARKET_PAPER';
   const isDisconnected = connection.connection_status === 'DISCONNECTED' || isStale;
   const isReplayCompleted = connection.is_replay_mode && connection.replay_completed;
 
@@ -230,21 +237,35 @@ export function SafetyBanner({
               {effectiveConnectionLabel}
             </span>
 
-            <span
-              data-testid="checkpoint-activity-badge"
-              className={`rounded px-1.5 py-0.5 text-[10px] font-bold ${
-                effectiveActivity === 'RECENTLY_UPDATED'
-                  ? 'bg-cyan-500/15 text-cyan-300'
-                  : effectiveActivity === 'COMPLETED'
-                    ? 'bg-sky-500/20 text-sky-300'
-                    : effectiveActivity === 'MOCK'
-                      ? 'bg-amber-500/20 text-amber-300'
-                      : 'bg-slate-800 text-slate-300'
-              }`}
-              title="Inferred from SQLite checkpoint file mtime — not a definitive process heartbeat"
-            >
-              {formatCheckpointActivityBadge(effectiveActivity)}
-            </span>
+            {!isRealMarketMode ? (
+              <span
+                data-testid="checkpoint-activity-badge"
+                className={`rounded px-1.5 py-0.5 text-[10px] font-bold ${
+                  effectiveActivity === 'RECENTLY_UPDATED'
+                    ? 'bg-cyan-500/15 text-cyan-300'
+                    : effectiveActivity === 'COMPLETED'
+                      ? 'bg-sky-500/20 text-sky-300'
+                      : effectiveActivity === 'MOCK'
+                        ? 'bg-amber-500/20 text-amber-300'
+                        : 'bg-slate-800 text-slate-300'
+                }`}
+                title="Inferred from SQLite checkpoint file mtime — not a definitive process heartbeat"
+              >
+                {formatCheckpointActivityBadge(effectiveActivity)}
+              </span>
+            ) : (
+              <span
+                data-testid="session-gate-badge"
+                className={`rounded px-1.5 py-0.5 text-[10px] font-bold ${
+                  connection.session_open
+                    ? 'bg-emerald-500/15 text-emerald-300'
+                    : 'bg-slate-800 text-slate-300'
+                }`}
+                title="NSE market session gate and entry eligibility"
+              >
+                {connection.session_open ? 'SESSION: OPEN' : 'SESSION: CLOSED'}
+              </span>
+            )}
 
             {connection.process_heartbeat_status !== 'NOT_REPORTED' && (
               <span
@@ -252,7 +273,9 @@ export function SafetyBanner({
                 className={`rounded px-1.5 py-0.5 text-[10px] font-bold ${
                   connection.process_heartbeat_status === 'ALIVE'
                     ? 'bg-emerald-500/15 text-emerald-300'
-                    : 'bg-slate-800 text-slate-300'
+                    : connection.process_heartbeat_status === 'STALE'
+                      ? 'bg-amber-500/20 text-amber-300'
+                      : 'bg-rose-500/20 text-rose-300'
                 }`}
                 title="Definitive runtime process heartbeat"
               >
@@ -274,7 +297,7 @@ export function SafetyBanner({
               className="hidden rounded bg-slate-900/90 px-1.5 py-0.5 text-[10px] text-slate-300 ring-1 ring-slate-700 xl:inline"
               title="Underlying checkpoint market-data status"
             >
-              {formatMarketDataTag(connection.market_data_freshness)}
+              {formatMarketDataTag(connection.market_data_freshness, connection.feed_status)}
             </span>
 
             <span
@@ -299,13 +322,27 @@ export function SafetyBanner({
             <span className="hidden md:inline">
               SESSION: <strong className="text-white">{connection.current_session}</strong>
             </span>
-            <span className="hidden lg:inline text-slate-600">|</span>
-            <span className="hidden lg:inline">
-              CURSOR:{' '}
-              <strong className="text-cyan-300">
-                {connection.replay_cursor_index}/{connection.replay_total_bars}
-              </strong>
-            </span>
+            {!isRealMarketMode ? (
+              <>
+                <span className="hidden lg:inline text-slate-600">|</span>
+                <span className="hidden lg:inline">
+                  CURSOR:{' '}
+                  <strong className="text-cyan-300">
+                    {connection.replay_cursor_index}/{connection.replay_total_bars}
+                  </strong>
+                </span>
+              </>
+            ) : (
+              <>
+                <span className="hidden lg:inline text-slate-600">|</span>
+                <span className="hidden lg:inline">
+                  ENTRIES:{' '}
+                  <strong className={connection.entry_enabled ? 'text-emerald-300' : 'text-amber-300'}>
+                    {connection.entry_enabled ? 'READY' : 'GATED'}
+                  </strong>
+                </span>
+              </>
+            )}
           </div>
         </div>
       </div>
@@ -343,24 +380,37 @@ export function SafetyBanner({
                 <Database className="h-3.5 w-3.5" />
                 Source:
               </span>
-              {(['auto', 'sqlite', 'mock'] as SourceQueryMode[]).map((mode) => {
+              {(['auto', 'live', 'sqlite', 'mock'] as SourceQueryMode[]).map((mode) => {
                 const active = sourceMode === mode;
                 const label =
                   mode === 'auto'
                     ? 'Auto'
-                    : mode === 'sqlite'
-                      ? 'SQLite'
-                      : 'Mock Preview';
+                    : mode === 'live'
+                      ? 'Real Market'
+                      : mode === 'sqlite'
+                        ? 'SQLite'
+                        : 'Mock Preview';
+                const modeTitle =
+                  mode === 'auto'
+                    ? 'Auto-select active Real Market DB or Synthetic Replay SQLite'
+                    : mode === 'live'
+                      ? 'Real Market Paper Trading (DhanHQ live telemetry SQLite)'
+                      : mode === 'sqlite'
+                        ? 'Synthetic Replay SQLite checkpoint'
+                        : 'Clearly labeled Mock Preview fixture';
                 return (
                   <button
                     key={mode}
                     type="button"
+                    title={modeTitle}
                     onClick={() => onSourceModeChange(mode)}
                     className={`rounded-md px-2.5 py-1 font-medium transition ${
                       active
                         ? mode === 'mock'
                           ? 'bg-amber-500/20 text-amber-300 ring-1 ring-amber-500/40'
-                          : 'bg-cyan-500/20 text-cyan-300 ring-1 ring-cyan-500/40'
+                          : mode === 'live'
+                            ? 'bg-emerald-500/20 text-emerald-300 ring-1 ring-emerald-500/40'
+                            : 'bg-cyan-500/20 text-cyan-300 ring-1 ring-cyan-500/40'
                         : 'text-slate-400 hover:text-slate-200'
                     }`}
                   >

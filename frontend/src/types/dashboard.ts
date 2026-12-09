@@ -46,7 +46,7 @@ export type MarketDataFreshness =
   | 'MOCK_FIXTURE'
   | 'UNAVAILABLE';
 
-export type SourceQueryMode = 'auto' | 'sqlite' | 'mock';
+export type SourceQueryMode = 'auto' | 'live' | 'sqlite' | 'mock';
 
 export interface SafetyMetadata {
   read_only: true;
@@ -85,6 +85,16 @@ export interface ConnectionStatus {
   last_market_tick_utc: string | null;
   checkpoint_mtime_utc: string | null;
   checkpoint_age_seconds: number | null;
+  runtime_instance_id?: string | null;
+  feed_status?: string | null;
+  stream_state?: string | null;
+  market_data_received_utc?: string | null;
+  history_as_of_session?: string | null;
+  history_received_utc?: string | null;
+  last_strategy_evaluation_utc?: string | null;
+  session_open?: boolean | null;
+  entry_enabled?: boolean | null;
+  marks_fresh?: boolean | null;
   current_session: string;
   halted_sessions: number;
   symbols: string[];
@@ -113,6 +123,8 @@ export interface PortfolioOverview {
   deployed_notional_inr: number;
   current_market_exposure_inr: number;
   available_cash_inr: number;
+  reserved_cash_inr?: number | null;
+  marks_fresh?: boolean | null;
   cash_utilization_pct: number;
   gross_realized_pnl_inr: number;
   total_friction_inr: number;
@@ -232,7 +244,7 @@ export interface TradingSignal {
   symbol: string;
   sector: string;
   session: string;
-  current_price: number;
+  current_price: number | null;
   atr14: number;
   sma20: number;
   trend_5d_up: boolean;
@@ -264,8 +276,8 @@ export interface CandleBar {
   low: number;
   close: number;
   volume: number;
-  upper_circuit: number;
-  lower_circuit: number;
+  upper_circuit: number | null;
+  lower_circuit: number | null;
   atr14: number;
   adv20: number;
   timestamp_utc?: string | null;
@@ -420,6 +432,8 @@ export interface BotActivityLog {
     | 'TRADE_FILL'
     | 'TRADE_EXIT'
     | 'PENDING_ORDER'
+    | 'ORDER_STATUS'
+    | 'MARKET_DATA'
     | 'KILL_SWITCH'
     | 'RUNTIME'
     | 'MOCK_TELEMETRY';
@@ -427,7 +441,11 @@ export interface BotActivityLog {
   symbol: string | null;
   title: string;
   message: string;
-  source: 'SQLITE_CHECKPOINT' | 'REPLAY_ENGINE_DERIVED' | 'MOCK_PREVIEW';
+  source:
+    | 'SQLITE_CHECKPOINT'
+    | 'REAL_MARKET_PAPER_RUNTIME'
+    | 'REPLAY_ENGINE_DERIVED'
+    | 'MOCK_PREVIEW';
   is_mock: boolean;
 }
 

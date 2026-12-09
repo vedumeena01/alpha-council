@@ -109,6 +109,16 @@ class ConnectionStatusResponse(BaseModel):
     last_market_tick_utc: Optional[str] = None
     checkpoint_mtime_utc: Optional[str] = None
     checkpoint_age_seconds: Optional[float] = None
+    runtime_instance_id: Optional[str] = None
+    feed_status: Optional[str] = None
+    stream_state: Optional[str] = None
+    market_data_received_utc: Optional[str] = None
+    history_as_of_session: Optional[str] = None
+    history_received_utc: Optional[str] = None
+    last_strategy_evaluation_utc: Optional[str] = None
+    session_open: Optional[bool] = None
+    entry_enabled: Optional[bool] = None
+    marks_fresh: Optional[bool] = None
     current_session: str = "N/A"
     halted_sessions: int = 0
     symbols: List[str] = Field(default_factory=list)
@@ -143,6 +153,8 @@ class PortfolioOverviewResponse(BaseModel):
     deployed_notional_inr: float
     current_market_exposure_inr: float
     available_cash_inr: float
+    reserved_cash_inr: Optional[float] = None
+    marks_fresh: Optional[bool] = None
     cash_utilization_pct: float
     gross_realized_pnl_inr: float
     total_friction_inr: float
@@ -276,7 +288,7 @@ class TradingSignalItem(BaseModel):
     symbol: str
     sector: str
     session: str
-    current_price: float
+    current_price: Optional[float] = None
     atr14: float
     sma20: float
     trend_5d_up: bool
@@ -316,8 +328,8 @@ class CandleBarItem(BaseModel):
     low: float
     close: float
     volume: float
-    upper_circuit: float
-    lower_circuit: float
+    upper_circuit: Optional[float] = None
+    lower_circuit: Optional[float] = None
     atr14: float
     adv20: float
     timestamp_utc: Optional[str] = None
@@ -498,6 +510,8 @@ class BotActivityLogItem(BaseModel):
         "TRADE_FILL",
         "TRADE_EXIT",
         "PENDING_ORDER",
+        "ORDER_STATUS",
+        "MARKET_DATA",
         "KILL_SWITCH",
         "RUNTIME",
         "MOCK_TELEMETRY",
@@ -508,6 +522,7 @@ class BotActivityLogItem(BaseModel):
     message: str
     source: Literal[
         "SQLITE_CHECKPOINT",
+        "REAL_MARKET_PAPER_RUNTIME",
         "REPLAY_ENGINE_DERIVED",
         "MOCK_PREVIEW",
     ]

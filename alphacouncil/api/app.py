@@ -46,11 +46,13 @@ def create_app(
     symbols: Optional[Tuple[str, ...]] = None,
     static_dir: Optional[Path] = None,
     telemetry_adapter: Optional[TelemetrySourceAdapter] = None,
+    live_db_path: Optional[str] = None,
 ) -> FastAPI:
     """Builds the strictly read-only FastAPI app for Alpha Council V2."""
     env_cfg = ReplayConfig.from_env()
     config = ReplayConfig(
         db_path=db_path if db_path is not None else env_cfg.db_path,
+        live_db_path=live_db_path if live_db_path is not None else env_cfg.live_db_path,
         equity=equity if equity is not None else env_cfg.equity,
         seed=seed if seed is not None else env_cfg.seed,
         bars=bars if bars is not None else env_cfg.bars,

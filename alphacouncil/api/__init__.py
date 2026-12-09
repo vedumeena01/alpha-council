@@ -7,10 +7,12 @@ from alphacouncil.api.contracts import (
     RealMarketTickContract,
     TelemetrySourceAdapter,
 )
+from alphacouncil.api.live_adapter import LiveTelemetryAdapter
 
 __all__ = [
     "app",
     "create_app",
+    "LiveTelemetryAdapter",
     "TelemetrySourceAdapter",
     "RealMarketCandleContract",
     "RealMarketTickContract",
