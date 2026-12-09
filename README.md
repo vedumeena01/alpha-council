@@ -317,6 +317,7 @@ alpha-council/
 ## 🚀 Rapid Deployment & CLI
 
 For V2 paper replay, SQLite recovery and read-only Dhan market data, see the [paper backend guide](docs/V2_PAPER_MARKET_DATA.md).
+For the autonomous real-market paper bot and its dashboard contract, see the [live paper bot guide](docs/V2_LIVE_PAPER_BOT.md).
 
 ### 1. Installation
 

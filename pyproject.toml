@@ -22,12 +22,12 @@ dependencies = [
 alpha-council = "alphacouncil.run_council:run_interactive_pitch_demo"
 
 [project.optional-dependencies]
-dhan = ["websockets>=15,<18"]
 dev = [
     "pytest>=8.0.0",
     "pytest-cov>=4.1.0",
     "ruff>=0.3.0",
 ]
+dhan = ["websockets>=15,<18"]
 
 [tool.setuptools.packages.find]
 include = ["alphacouncil*"]
