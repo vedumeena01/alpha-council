@@ -1,0 +1,322 @@
+"""Read-only DhanHQ V2 daily candles and NSE equity ticker stream."""
+
+from collections.abc import Generator, Mapping, Sequence
+from contextlib import contextmanager
+from datetime import date, datetime, timedelta, timezone
+from email.utils import parsedate_to_datetime
+from http.client import HTTPException
+import json
+import logging
+from math import isfinite
+import os
+from struct import Struct
+from threading import Lock
+from time import monotonic, sleep, time
+from urllib.error import HTTPError, URLError
+from urllib.parse import urlencode
+from urllib.request import HTTPRedirectHandler, Request, build_opener
+
+from alphacouncil.data.provider import (
+    DailyCandle,
+    InvalidMarketData,
+    MarketDataAccessError,
+    MarketDataRateLimited,
+    MarketDataUnavailable,
+    StaleMarketData,
+    TradeTick,
+)
+
+_HISTORY_URL = "https://api.dhan.co/v2/charts/historical"
+_FEED_URL = "wss://api-feed.dhan.co"
+_IST = timezone(timedelta(hours=5, minutes=30))
+_HISTORY_COLUMNS = ("timestamp", "open", "high", "low", "close", "volume")
+_HEADER = Struct("<BHBI")
+_TICKER = Struct("<BHBIfI")
+_DISCONNECT = Struct("<BHBIH")
+_TIMEOUT = 10
+_MAX_SUBSCRIPTION = 100
+_MAX_HISTORY_BYTES = 8 * 1024 * 1024
+_LOG = logging.getLogger(__name__)
+
+# The WebSocket handshake carries credentials in its query string.
+_WIRE_LOG = logging.Logger(f"{__name__}.wire", level=logging.CRITICAL + 1)
+_WIRE_LOG.addHandler(logging.NullHandler())
+_WIRE_LOG.propagate = False
+
+
+class _RejectRedirects(HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+def _retry_delay(header: str | None) -> float:
+    if header:
+        try:
+            if header.isascii() and header.isdecimal():
+                delay = float(header)
+                return max(1.0, delay) if isfinite(delay) else 1.0
+            return max(1.0, parsedate_to_datetime(header).timestamp() - time())
+        except (OverflowError, OSError, ValueError):
+            pass
+    return 1.0
+
+
+def _candles(payload: object, symbol: str, start: date, end: date) -> list[DailyCandle]:
+    if not isinstance(payload, dict):
+        raise InvalidMarketData("Expected a Dhan historical data object")
+    columns = [payload.get(name) for name in _HISTORY_COLUMNS]
+    if not all(isinstance(column, list) for column in columns):
+        raise InvalidMarketData("Dhan historical response is missing OHLCV arrays")
+    if len({len(column) for column in columns}) != 1:
+        raise InvalidMarketData("Dhan historical arrays have different lengths")
+
+    previous = None
+    result = []
+    for timestamp, open_, high, low, close, volume in zip(*columns):
+        if type(timestamp) is not int or timestamp <= 0:
+            raise InvalidMarketData("Dhan candle timestamp must be positive Unix seconds")
+        try:
+            session = datetime.fromtimestamp(timestamp, _IST).date()
+            candle = DailyCandle(symbol, session, open_, high, low, close, volume)
+        except (OverflowError, OSError, ValueError):
+            raise InvalidMarketData("Dhan candle fields are out of range") from None
+        if not start <= session < end or previous is not None and session <= previous:
+            raise InvalidMarketData("Dhan candle dates are outside the range or out of sequence")
+        result.append(candle)
+        previous = session
+    return result
+
+
+def _decode_tick(message: bytes | str, symbols: Mapping[int, str]) -> TradeTick | None:
+    if not isinstance(message, bytes) or len(message) < _HEADER.size:
+        raise InvalidMarketData("Invalid Dhan WebSocket header")
+    code, length, segment, security_id = _HEADER.unpack_from(message)
+    if length != len(message):
+        raise InvalidMarketData("Dhan packet length does not match its header")
+    if code == 50:
+        if length != _DISCONNECT.size:
+            raise InvalidMarketData("Invalid Dhan disconnect packet")
+        reason = _DISCONNECT.unpack(message)[-1]
+        if reason in (804, 806, 807, 808, 809, 810, 811, 812, 813, 814):
+            raise MarketDataAccessError(f"Dhan rejected the market data session ({reason})")
+        raise MarketDataUnavailable(f"Dhan closed the market data session ({reason})")
+    if code != 2:  # Previous-close and other non-trade messages cannot refresh the feed.
+        return None
+    if length != _TICKER.size or segment != 1 or security_id not in symbols:
+        raise InvalidMarketData("Unexpected Dhan ticker packet or instrument")
+    *_, price, epoch = _TICKER.unpack(message)
+    if epoch == 0:
+        raise InvalidMarketData("Dhan ticker is missing a trade time")
+    return TradeTick(symbols[security_id], datetime.fromtimestamp(epoch, timezone.utc), price)
+
+
+class DhanMarketDataProvider:
+    """Read-only provider for explicitly mapped NSE equity security IDs."""
+
+    def __init__(
+        self,
+        security_ids: Mapping[str, int],
+        *,
+        client_id: str | None = None,
+        access_token: str | None = None,
+        stale_after: float = 30,
+        reconnect_attempts: int = 4,
+        history_requests_per_second: float = 4,
+    ) -> None:
+        self._ids = dict(security_ids)
+        if not self._ids or any(
+            not isinstance(symbol, str) or not symbol.strip()
+            or type(security_id) is not int or not 0 < security_id < 2**31
+            for symbol, security_id in self._ids.items()
+        ) or len(set(self._ids.values())) != len(self._ids):
+            raise ValueError("Provide unique positive Dhan security IDs for named NSE equities")
+        if not isfinite(stale_after) or stale_after <= 0:
+            raise ValueError("stale_after must be finite and positive")
+        if type(reconnect_attempts) is not int or not 0 <= reconnect_attempts <= 10:
+            raise ValueError("reconnect_attempts must be an integer from 0 to 10")
+        if not 1 <= history_requests_per_second <= 5:
+            raise ValueError("History request rate must be between 1 and 5 requests/second")
+
+        self._client_id = os.getenv("DHAN_CLIENT_ID", "") if client_id is None else client_id
+        self._access_token = os.getenv("DHAN_ACCESS_TOKEN", "") if access_token is None else access_token
+        if any(not value or any(not 33 <= ord(c) <= 126 for c in value)
+               for value in (self._client_id, self._access_token)):
+            raise MarketDataAccessError("Set valid DHAN_CLIENT_ID and DHAN_ACCESS_TOKEN for Dhan market data")
+        self._stale_after = stale_after
+        self._reconnect_attempts = reconnect_attempts
+        self._history_spacing = 1 / history_requests_per_second
+        self._history_lock = Lock()
+        self._stream_lock = Lock()
+        self._next_history_at = 0.0
+        self._cooldown_until = 0.0
+        self._http = build_opener(_RejectRedirects())
+
+    def history(self, symbol: str, start: date, end: date) -> list[DailyCandle]:
+        if symbol not in self._ids:
+            raise ValueError(f"Unknown Dhan symbol {symbol!r}")
+        if type(start) is not date or type(end) is not date:
+            raise ValueError("History requires date values")
+        if not start < end <= datetime.now(_IST).date():
+            raise ValueError("History requires a nonempty range ending at or before today's IST date")
+        payload = {
+            "securityId": str(self._ids[symbol]),
+            "exchangeSegment": "NSE_EQ",
+            "instrument": "EQUITY",
+            "expiryCode": 0,
+            "oi": False,
+            "fromDate": start.isoformat(),
+            "toDate": end.isoformat(),
+        }
+        return _candles(self._request_history(payload), symbol, start, end)
+
+    def _request_history(self, payload: dict) -> object:
+        request = Request(
+            _HISTORY_URL,
+            data=json.dumps(payload).encode(),
+            headers={
+                "access-token": self._access_token,
+                "Content-Type": "application/json",
+                "Accept": "application/json",
+            },
+        )
+        with self._history_lock:
+            now = monotonic()
+            if now < self._cooldown_until:
+                raise MarketDataRateLimited(self._cooldown_until - now)
+            if now < self._next_history_at:
+                sleep(self._next_history_at - now)
+            self._next_history_at = monotonic() + self._history_spacing
+            try:
+                with self._http.open(request, timeout=_TIMEOUT) as response:
+                    body = response.read(_MAX_HISTORY_BYTES + 1)
+            except HTTPError as exc:
+                with exc:
+                    status, retry_after = exc.code, exc.headers.get("Retry-After")
+                    try:
+                        self._check_history_error(json.loads(exc.read(4096)), retry_after)
+                    except (ValueError, RecursionError, OSError, HTTPException):
+                        pass
+                if status == 429:
+                    self._rate_limited(retry_after)
+                if status in (401, 403):
+                    raise MarketDataAccessError(f"Dhan history access denied (HTTP {status})") from None
+                raise MarketDataUnavailable(f"Dhan historical request failed (HTTP {status})") from None
+            except (URLError, OSError, HTTPException):
+                raise MarketDataUnavailable("Dhan historical connection failed") from None
+            if len(body) > _MAX_HISTORY_BYTES:
+                raise InvalidMarketData("Dhan historical response exceeded the size limit")
+            try:
+                result = json.loads(body)
+            except (ValueError, RecursionError):
+                raise InvalidMarketData("Dhan historical response is not valid JSON") from None
+            self._check_history_error(result)
+            return result
+
+    def _check_history_error(self, result: object, retry_after: str | None = None) -> None:
+        if not isinstance(result, dict):
+            return
+        code = result.get("errorCode")
+        if code in ("DH-904", "805", 805):
+            self._rate_limited(retry_after)
+        if code in ("DH-901", "DH-902", "DH-903", "DH-911"):
+            raise MarketDataAccessError(f"Dhan denied historical data access ({code})") from None
+
+    def _rate_limited(self, retry_after: str | None) -> None:
+        delay = _retry_delay(retry_after)
+        self._cooldown_until = monotonic() + delay
+        raise MarketDataRateLimited(delay) from None
+
+    @contextmanager
+    def _open_stream(self):
+        try:
+            from websockets.exceptions import InvalidStatus, WebSocketException
+            from websockets.sync.client import connect
+        except ImportError:
+            raise MarketDataAccessError("Install alpha-council[dhan] for Dhan streaming") from None
+        query = urlencode({
+            "version": 2, "token": self._access_token, "clientId": self._client_id, "authType": 2,
+        })
+        try:
+            with connect(
+                f"{_FEED_URL}?{query}", open_timeout=_TIMEOUT, close_timeout=2,
+                max_size=4096, logger=_WIRE_LOG,
+            ) as socket:
+                yield socket
+        except InvalidStatus as exc:
+            status = exc.response.status_code
+            if 400 <= status < 500 and status not in (408, 429):
+                raise MarketDataAccessError(f"Dhan stream rejected (HTTP {status})") from None
+            raise MarketDataUnavailable(f"Dhan stream connection failed (HTTP {status})") from None
+        except (OSError, WebSocketException):
+            raise MarketDataUnavailable("Dhan stream connection failed") from None
+
+    def stream(self, symbols: Sequence[str]) -> Generator[TradeTick, None, None]:
+        if isinstance(symbols, str):
+            raise ValueError("Pass a sequence of symbols to subscribe")
+        names = tuple(dict.fromkeys(symbols))
+        if not 1 <= len(names) <= _MAX_SUBSCRIPTION or any(s not in self._ids for s in names):
+            raise ValueError("Subscribe to 1–100 configured Dhan symbols")
+        by_id = {self._ids[symbol]: symbol for symbol in names}
+        subscription = json.dumps({
+            "RequestCode": 15,
+            "InstrumentCount": len(by_id),
+            "InstrumentList": [
+                {"ExchangeSegment": "NSE_EQ", "SecurityId": str(security_id)} for security_id in by_id
+            ],
+        })
+        previous: dict[str, TradeTick] = {}
+        failures = 0
+        if not self._stream_lock.acquire(blocking=False):
+            raise MarketDataUnavailable("A Dhan stream is already active on this provider")
+        try:
+            while True:
+                awaiting = set(names)
+                try:
+                    with self._open_stream() as socket:
+                        socket.send(subscription)
+                        for tick in self._fresh_ticks(socket, by_id, previous):
+                            awaiting.discard(tick.symbol)
+                            if not awaiting:
+                                failures = 0
+                            yield tick
+                except MarketDataUnavailable as exc:
+                    if failures >= self._reconnect_attempts:
+                        raise
+                    delay = min(2 ** failures, 8)
+                    failures += 1
+                    _LOG.warning("Dhan stream reconnecting in %ss (%s)", delay, exc)
+                    sleep(delay)
+        finally:
+            self._stream_lock.release()
+
+    def _fresh_ticks(
+        self, socket, by_id: Mapping[int, str], previous: dict[str, TradeTick],
+    ) -> Generator[TradeTick, None, None]:
+        deadline = monotonic() + self._stale_after
+        deadlines = dict.fromkeys(by_id.values(), deadline)
+        while True:
+            expires = min(deadlines, key=deadlines.__getitem__)
+            remaining = deadlines[expires] - monotonic()
+            if remaining <= 0:
+                raise StaleMarketData(f"No fresh Dhan trade for {expires}")
+            try:
+                message = socket.recv(timeout=remaining)
+            except TimeoutError:
+                raise StaleMarketData(f"No fresh Dhan trade for {expires}") from None
+            if monotonic() >= deadlines[expires]:
+                raise StaleMarketData(f"No fresh Dhan trade for {expires}")
+            try:
+                tick = _decode_tick(message, by_id)
+            except InvalidMarketData:
+                continue
+            if tick is None:
+                continue
+            age = time() - tick.timestamp.timestamp()
+            if not -2 <= age < self._stale_after:
+                continue
+            last = previous.get(tick.symbol)
+            if last is not None and (tick == last or tick.timestamp < last.timestamp):
+                continue
+            previous[tick.symbol] = tick
+            deadlines[tick.symbol] = monotonic() + self._stale_after - max(age, 0)
+            yield tick

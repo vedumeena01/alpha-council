@@ -316,6 +316,8 @@ alpha-council/
 
 ## 🚀 Rapid Deployment & CLI
 
+For V2 paper replay, SQLite recovery and read-only Dhan market data, see the [paper backend guide](docs/V2_PAPER_MARKET_DATA.md).
+
 ### 1. Installation
 
 ```bash
