@@ -1,4 +1,6 @@
 """Regression tests for paper replay persistence."""
+from contextlib import closing
+
 import pytest
 from alphacouncil.paper_runtime import PaperReplayRuntime
 
@@ -65,3 +67,26 @@ def test_two_instances_do_not_replay_same_session(tmp_path):
     finally:
         a.close()
         b.close()
+
+
+def test_restart_with_open_positions_and_pending_orders_matches_continuous_replay(tmp_path):
+    settings = {"equity": 1_000_000.0, "bars": 80}
+    resumed_db = tmp_path / "resumed.sqlite3"
+    with closing(PaperReplayRuntime(resumed_db, **settings)) as runtime:
+        for _ in range(9):
+            checkpoint = runtime.step()
+        assert checkpoint["open_positions"] > 0
+        assert checkpoint["pending_orders"] > 0
+        positions = runtime.engine.active_positions.copy()
+        orders = runtime.engine.pending_orders.copy()
+
+    with closing(PaperReplayRuntime(resumed_db, **settings)) as resumed:
+        assert resumed.engine.active_positions == positions
+        assert resumed.engine.pending_orders == orders
+        resumed_sessions = list(iter(resumed.step, None))
+
+    with closing(PaperReplayRuntime(tmp_path / "continuous.sqlite3", **settings)) as continuous:
+        continuous_sessions = list(iter(continuous.step, None))
+        assert resumed_sessions == continuous_sessions[9:]
+        assert continuous.engine.completed_trades
+        assert resumed.engine.completed_trades == continuous.engine.completed_trades

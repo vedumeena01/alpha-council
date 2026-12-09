@@ -55,6 +55,8 @@ class PaperReplayRuntime:
         self.fingerprint = fingerprint
         self.db = sqlite3.connect(db_path, timeout=10, isolation_level=None)
         try:
+            if self.db.execute("SELECT 1 FROM sqlite_master WHERE name='live_checkpoint'").fetchone():
+                raise ValueError("Use a separate database for synthetic replay")
             self.db.execute("PRAGMA synchronous=FULL")
             self.db.execute(
                 "CREATE TABLE IF NOT EXISTS checkpoint "

@@ -39,6 +39,14 @@ pack_zip.py
 calc_stats.py
 update_consolidated.py
 
+# Local paper accounts and credentials
+*.paper.local.json
+*.sqlite3
+*.sqlite3-wal
+*.sqlite3-shm
+.env
+.env.*
+
 # IDE & OS
 .vscode/
 .idea/
