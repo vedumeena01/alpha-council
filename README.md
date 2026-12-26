@@ -3,7 +3,7 @@
 # ⚡ AlphaCouncil (α-Council)
 ### *Autonomous Multi-Agent Quantitative Trading System for Indian Equities (NSE/BSE)*
 
-[![Build & Tests](https://img.shields.io/badge/pytest-140%2F140%20passing-brightgreen?style=for-the-badge&logo=pytest&logoColor=white)](https://github.com/vedumeena01/alpha-council/actions)
+[![Build & Tests](https://img.shields.io/badge/pytest-203%20passing-brightgreen?style=for-the-badge&logo=pytest&logoColor=white)](https://github.com/vedumeena01/alpha-council/actions)
 [![Code Quality](https://img.shields.io/badge/ruff-0%20errors-000000?style=for-the-badge&logo=ruff&logoColor=white)](https://github.com/astral-sh/ruff)
 [![Python Version](https://img.shields.io/badge/python-3.10%20%7C%203.11%20%7C%203.12%20%7C%203.13-blue?style=for-the-badge&logo=python&logoColor=white)](https://python.org)
 [![Market](https://img.shields.io/badge/Exchange-NSE%20%2F%20BSE-FF6F00?style=for-the-badge&logo=googlefinance&logoColor=white)](https://www.nseindia.com)
@@ -287,7 +287,7 @@ alpha-council/
 │   │   └── demo.py              # Live Terminal Dashboard Launcher (`python -m alphacouncil.cli.demo`)
 │   ├── run_council.py           # Master End-to-End Pipeline & Interactive Pitch Runner
 │   └── config.py                # Global Parameter & Statutory Fee Manifest
-├── tests/                       # Unit & Integration Quantitative Test Suite (140/140 Passed)
+├── tests/                       # Unit & Integration Quantitative Test Suite (203 passed)
 │   ├── test_ablation.py         # 7-Model Ablation Suite Integrity Tests
 │   ├── test_alpha_models.py     # Triple Barrier & FinBERT Sentiment Tests
 │   ├── test_dhan_adapter.py     # DhanHQ Native GTT Bracket & Position Reconciliation Tests
@@ -332,7 +332,7 @@ pip install -e .
 pip install pytest ruff rich numpy
 ```
 
-### 2. Run Test Suite (140/140 Deterministic Checks)
+### 2. Run Test Suite (203 tests)
 
 ```bash
 pytest -v
@@ -340,7 +340,7 @@ pytest -v
 
 Expected output:
 ```text
-============================= 140 passed in 8.42s =============================
+======================= 203 passed in 57.13s =======================
 ```
 
 ### 3. Launch Interactive Terminal Demo
