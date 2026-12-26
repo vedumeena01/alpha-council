@@ -3,7 +3,7 @@
 from datetime import date, time
 from pathlib import Path
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from alphacouncil.live.calendar import NseCalendar
 
@@ -30,6 +30,7 @@ class LivePaperConfig(BaseModel):
     slippage_bps: float = Field(default=5.0, ge=0, le=100)
     max_exposure_pct: float = Field(default=0.90, gt=0, le=1)
     calendar: CalendarConfig | None = None
+    corporate_actions: dict[str, dict[date, float]] = Field(default_factory=dict)
 
     @field_validator("security_ids", mode="before")
     @classmethod
@@ -41,6 +42,14 @@ class LivePaperConfig(BaseModel):
         ) or len(set(value.values())) != len(value):
             raise ValueError("Use unique positive Dhan security IDs and uppercase symbols")
         return value
+
+    @model_validator(mode="after")
+    def validate_actions(self):
+        if not self.corporate_actions.keys() <= self.security_ids.keys() or any(
+            not 1 <= factor <= 100 for actions in self.corporate_actions.values() for factor in actions.values()
+        ):
+            raise ValueError("Corporate actions need a configured symbol and a share multiplier from 1 to 100")
+        return self
 
     @classmethod
     def load(cls, path: Path) -> "LivePaperConfig":

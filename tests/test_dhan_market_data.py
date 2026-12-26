@@ -207,9 +207,10 @@ def test_stream_filters_invalid_stale_and_unsubscribed_packets(monkeypatch, prov
     assert socket.closed
 
 
-def test_stream_reconnects_and_resubscribes_after_one_symbol_goes_stale(monkeypatch, provider, clock):
-    first = Socket(clock, packet(), (2, packet(TRADE_EPOCH + 2)), (3, packet(TRADE_EPOCH + 5)))
-    second = Socket(clock, packet(TRADE_EPOCH + 2), packet(TRADE_EPOCH + 6, security_id=11536))
+def test_quiet_symbol_keeps_the_stream_and_total_silence_resubscribes(monkeypatch, provider, clock):
+    # TCS never trades on the first socket. The stream lives until INFY goes quiet too.
+    first = Socket(clock, packet(), (4, packet(TRADE_EPOCH + 4)))
+    second = Socket(clock, packet(TRADE_EPOCH + 4), packet(TRADE_EPOCH + 10, security_id=11536))
     stub_sockets(monkeypatch, provider, first, second)
     with closing(provider.stream(["INFY", "TCS"])) as stream:
         assert [next(stream).symbol for _ in range(3)] == ["INFY", "INFY", "TCS"]
@@ -221,7 +222,7 @@ def test_stream_reconnects_and_resubscribes_after_one_symbol_goes_stale(monkeypa
 def test_stream_bounds_silence_retries(monkeypatch, provider, clock):
     sockets = [Socket(clock) for _ in range(3)]
     stub_sockets(monkeypatch, provider, *sockets)
-    with pytest.raises(StaleMarketData, match="INFY"):
+    with pytest.raises(StaleMarketData, match="any of 1 subscribed"):
         next(provider.stream(["INFY"]))
     assert clock.sleeps == [1, 2]
     assert all(socket.closed for socket in sockets)

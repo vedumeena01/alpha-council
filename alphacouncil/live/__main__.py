@@ -1,4 +1,4 @@
-"""Start the real-market paper bot, check Dhan data access, or read telemetry."""
+"""Start the real-market paper bot, check Dhan data access, watch for problems, or read telemetry."""
 
 import argparse
 from contextlib import closing
@@ -11,6 +11,7 @@ from threading import Event
 
 from alphacouncil.data.dhan import DhanMarketDataProvider
 from alphacouncil.data.provider import MarketDataAccessError, MarketDataError, MarketDataProvider, StaleMarketData
+from alphacouncil.live.alerts import watch
 from alphacouncil.live.calendar import IST, NseCalendar
 from alphacouncil.live.config import LivePaperConfig
 from alphacouncil.live.runtime import LivePaperRuntime, utc_now
@@ -49,13 +50,15 @@ def main() -> int:
     run = commands.add_parser("run")
     check = commands.add_parser("check")
     telemetry = commands.add_parser("telemetry")
-    for command in (run, check):
+    alerts = commands.add_parser("alerts")
+    for command in (run, check, alerts):
         command.add_argument("--config", type=Path, required=True, help="Local JSON with no credentials")
-    for command in (run, telemetry):
+    for command in (run, telemetry, alerts):
         command.add_argument("--db", type=Path, required=True)
     check.add_argument("--symbol")
     check.add_argument("--stream", action="store_true", help="Also verify a fresh trade during NSE hours")
     telemetry.add_argument("--candles", metavar="SYMBOL", help="Return stored daily candles for one symbol")
+    alerts.add_argument("--log", type=Path, required=True, help="Append alerts to this JSON Lines file")
     args = parser.parse_args()
 
     try:
@@ -65,6 +68,13 @@ def main() -> int:
             return 0
         config = LivePaperConfig.load(args.config)
         calendar = config.calendar.build() if config.calendar else NseCalendar()
+        stop = Event()
+        if args.command in ("run", "alerts"):
+            signal.signal(signal.SIGINT, lambda *_: stop.set())
+            signal.signal(signal.SIGTERM, lambda *_: stop.set())
+        if args.command == "alerts":
+            watch(args.db, calendar, args.log, stop)
+            return 0
         provider = DhanMarketDataProvider(
             config.security_ids, stale_after=config.stale_after_seconds, reconnect_attempts=0,
         )
@@ -73,9 +83,6 @@ def main() -> int:
             print(json.dumps(diagnose(provider, calendar, symbol, check_stream=args.stream)))
             return 0
 
-        stop = Event()
-        signal.signal(signal.SIGINT, lambda *_: stop.set())
-        signal.signal(signal.SIGTERM, lambda *_: stop.set())
         with closing(LiveStore(args.db, config)) as store:
             runtime = LivePaperRuntime(store, config, calendar)
             runtime.run(provider, stop)

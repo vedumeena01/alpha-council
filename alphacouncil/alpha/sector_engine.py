@@ -33,6 +33,12 @@ class SectorName(str, Enum):
     NIFTY_PVT_BANK = "NIFTY_PVT_BANK"
     NIFTY_MEDIA = "NIFTY_MEDIA"
     NIFTY_INFRA = "NIFTY_INFRA"
+    # Industry groups for stocks without a sector index above.
+    TELECOMMUNICATION = "TELECOMMUNICATION"
+    CAPITAL_GOODS = "CAPITAL_GOODS"
+    CONSUMER_DURABLES = "CONSUMER_DURABLES"
+    CONSUMER_SERVICES = "CONSUMER_SERVICES"
+    UNCLASSIFIED = "UNCLASSIFIED"
 
 
 class SectorConfluenceLevel(str, Enum):
@@ -190,7 +196,55 @@ STOCK_TO_SECTOR_LOOKUP: Dict[str, SectorName] = {
     "DLF": SectorName.NIFTY_REALTY,
     "GODREJPROP": SectorName.NIFTY_REALTY,
     "OBEROIRLTY": SectorName.NIFTY_REALTY,
+    # Financial services outside banking
+    "BSE": SectorName.NIFTY_FIN_SERVICES,
+    "CDSL": SectorName.NIFTY_FIN_SERVICES,
+    "JIOFIN": SectorName.NIFTY_FIN_SERVICES,
+    "SBILIFE": SectorName.NIFTY_FIN_SERVICES,
+    # Energy
+    "RELIANCE": SectorName.NIFTY_ENERGY,
+    "ONGC": SectorName.NIFTY_ENERGY,
+    "BPCL": SectorName.NIFTY_ENERGY,
+    "NTPC": SectorName.NIFTY_ENERGY,
+    "POWERGRID": SectorName.NIFTY_ENERGY,
+    "COALINDIA": SectorName.NIFTY_ENERGY,
+    # Pharma
+    "SUNPHARMA": SectorName.NIFTY_PHARMA,
+    "CIPLA": SectorName.NIFTY_PHARMA,
+    "DRREDDY": SectorName.NIFTY_PHARMA,
+    # FMCG
+    "ITC": SectorName.NIFTY_FMCG,
+    "HINDUNILVR": SectorName.NIFTY_FMCG,
+    "NESTLEIND": SectorName.NIFTY_FMCG,
+    "BRITANNIA": SectorName.NIFTY_FMCG,
+    "TATACONSUM": SectorName.NIFTY_FMCG,
+    # Others
+    "LT": SectorName.NIFTY_INFRA,
+    "BHARTIARTL": SectorName.TELECOMMUNICATION,
+    "POLYCAB": SectorName.CAPITAL_GOODS,
+    "BEL": SectorName.CAPITAL_GOODS,
+    "DIXON": SectorName.CONSUMER_DURABLES,
+    "TITAN": SectorName.CONSUMER_DURABLES,
+    "TRENT": SectorName.CONSUMER_SERVICES,
+    "ETERNAL": SectorName.CONSUMER_SERVICES,
 }
+
+# Fill the remaining constituents of the weighting registry. PSU banks share the bank
+# group so that one 30% exposure limit covers every bank.
+for _sector, _weights in NSE_SECTOR_WEIGHTINGS.items():
+    for _symbol in _weights:
+        STOCK_TO_SECTOR_LOOKUP.setdefault(
+            _symbol, SectorName.NIFTY_BANK if _sector is SectorName.NIFTY_PSU_BANK else _sector
+        )
+
+
+def trading_sector(symbol: str) -> SectorName:
+    """Sector used for exposure limits and sector support.
+
+    Unlisted stocks share one UNCLASSIFIED group. They stay tradable under a single 30%
+    exposure limit and never receive sector support.
+    """
+    return STOCK_TO_SECTOR_LOOKUP.get(symbol.strip().upper(), SectorName.UNCLASSIFIED)
 
 
 @dataclass

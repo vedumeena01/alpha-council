@@ -9,14 +9,15 @@ import sqlite3
 
 from alphacouncil.data.provider import DailyCandle
 from alphacouncil.live.config import LivePaperConfig
-from alphacouncil.live.ledger import LiveState, OrderResult, Trade
+from alphacouncil.live.ledger import DailyEquity, LiveState, OrderResult, Trade
 
 SCHEMA_VERSION = 1
+# Operator facts that may be corrected without moving the account.
+_EDITABLE = {"calendar", "corporate_actions"}
 
 
 def _fingerprint(config: LivePaperConfig) -> str:
-    # Calendar corrections and new coverage can be deployed without moving the account.
-    account = config.model_dump(mode="json", exclude={"calendar"})
+    account = config.model_dump(mode="json", exclude=_EDITABLE)
     return sha256(json.dumps(account, sort_keys=True, allow_nan=False).encode()).hexdigest()
 
 
@@ -62,11 +63,14 @@ class LiveStore:
                 symbol TEXT NOT NULL, session TEXT NOT NULL, payload TEXT NOT NULL,
                 PRIMARY KEY (symbol, session)
             );
+            CREATE TABLE IF NOT EXISTS live_equity (
+                session TEXT PRIMARY KEY, low REAL NOT NULL, payload TEXT NOT NULL
+            );
         """)
         capital = round(config.initial_capital, 2)
         with self.db:
             self.db.execute("INSERT OR IGNORE INTO live_checkpoint VALUES (1, ?, ?, 0, ?, ?)", (
-                SCHEMA_VERSION, _fingerprint(config), config.model_dump_json(exclude={"calendar"}),
+                SCHEMA_VERSION, _fingerprint(config), config.model_dump_json(exclude=_EDITABLE),
                 LiveState(cash=capital, peak_equity=capital, intraday_hwm=capital, monthly_hwm=capital).model_dump_json(),
             ))
             schema, fingerprint = self.db.execute(
@@ -81,6 +85,7 @@ class LiveStore:
 
     def commit(
         self, state: LiveState, orders: list[OrderResult], trades: list[Trade], candles: list[DailyCandle],
+        daily: DailyEquity | None = None,
     ) -> None:
         with self.db:
             self.db.executemany("INSERT INTO live_orders VALUES (?, ?)", (
@@ -93,6 +98,11 @@ class LiveStore:
                 (candle.symbol, candle.session.isoformat(), json.dumps(asdict(candle), default=str, allow_nan=False))
                 for candle in candles
             ))
+            if daily is not None:
+                self.db.execute("""
+                    INSERT INTO live_equity VALUES (?, ?, ?)
+                    ON CONFLICT (session) DO UPDATE SET low=min(low, excluded.low), payload=excluded.payload
+                """, (daily.session.isoformat(), daily.equity, daily.model_dump_json()))
             self.db.execute("UPDATE live_checkpoint SET state=?, revision=revision+1 WHERE id=1",
                             (state.model_dump_json(),))
 

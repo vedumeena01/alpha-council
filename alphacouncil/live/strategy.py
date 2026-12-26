@@ -5,8 +5,6 @@ from datetime import date
 from math import log
 from statistics import fmean, stdev
 
-from alphacouncil.alpha.sector_engine import STOCK_TO_SECTOR_LOOKUP
-from alphacouncil.data.calendar import PointInTimeCalendar
 from alphacouncil.data.provider import DailyCandle, InvalidMarketData
 from alphacouncil.execution.paper_trader import ForwardPaperTestingEngine, PendingLimitOrder
 
@@ -52,21 +50,20 @@ def prepare_history(candles: list[DailyCandle], symbol: str, last_session: date)
     return StrategyHistory(tuple(bars), adv20, stdev(returns))
 
 
-def scan_entry(symbol: str, history: StrategyHistory, equity: float, session: date) -> PendingLimitOrder | None:
-    sector = STOCK_TO_SECTOR_LOOKUP.get(symbol)
-    broad_sector = PointInTimeCalendar.get_sector(symbol) if sector is None else None
-    if broad_sector == "GENERAL":
-        return None
+def scan_entry(
+    symbol: str, history: StrategyHistory, equity: float, session: date, support: bool | None = None,
+) -> PendingLimitOrder | None:
+    """Scan one symbol. `support` is its sector direction, or None when unknown."""
     # This path only calls the daily entry scan. The legacy engine's generated prices
     # and simulated corporate calendar never run here.
     engine = ForwardPaperTestingEngine(initial_equity=equity, universe=[symbol])
-    engine._scan_and_place_pending_orders({symbol: history.bars}, len(history.bars) - 1, session.isoformat())
+    engine._scan_and_place_pending_orders(
+        {symbol: history.bars}, len(history.bars) - 1, session.isoformat(), {symbol: support},
+    )
     setup = engine.pending_orders.get(symbol)
     if setup is None:
         return None
-    normalized = {"BANKING": "BANK", "METALS": "METAL"}.get(broad_sector, broad_sector)
     return replace(
-        setup, sector=sector.value if sector else f"NIFTY_{normalized}",
-        limit_price=float(setup.limit_price), stop_loss=float(setup.stop_loss),
-        target_price=float(setup.target_price), sector_support_active=bool(setup.sector_support_active),
+        setup, limit_price=float(setup.limit_price), stop_loss=float(setup.stop_loss),
+        target_price=float(setup.target_price),
     )

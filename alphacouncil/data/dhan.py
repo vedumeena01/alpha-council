@@ -270,14 +270,11 @@ class DhanMarketDataProvider:
             raise MarketDataUnavailable("A Dhan stream is already active on this provider")
         try:
             while True:
-                awaiting = set(names)
                 try:
                     with self._open_stream() as socket:
                         socket.send(subscription)
                         for tick in self._fresh_ticks(socket, by_id, previous):
-                            awaiting.discard(tick.symbol)
-                            if not awaiting:
-                                failures = 0
+                            failures = 0
                             yield tick
                 except MarketDataUnavailable as exc:
                     if failures >= self._reconnect_attempts:
@@ -292,19 +289,19 @@ class DhanMarketDataProvider:
     def _fresh_ticks(
         self, socket, by_id: Mapping[int, str], previous: dict[str, TradeTick],
     ) -> Generator[TradeTick, None, None]:
+        # One quiet stock is normal. Silence across the whole subscription means a dead feed.
+        silent = f"No fresh Dhan trade for any of {len(by_id)} subscribed symbols"
         deadline = monotonic() + self._stale_after
-        deadlines = dict.fromkeys(by_id.values(), deadline)
         while True:
-            expires = min(deadlines, key=deadlines.__getitem__)
-            remaining = deadlines[expires] - monotonic()
+            remaining = deadline - monotonic()
             if remaining <= 0:
-                raise StaleMarketData(f"No fresh Dhan trade for {expires}")
+                raise StaleMarketData(silent)
             try:
                 message = socket.recv(timeout=remaining)
             except TimeoutError:
-                raise StaleMarketData(f"No fresh Dhan trade for {expires}") from None
-            if monotonic() >= deadlines[expires]:
-                raise StaleMarketData(f"No fresh Dhan trade for {expires}")
+                raise StaleMarketData(silent) from None
+            if monotonic() >= deadline:
+                raise StaleMarketData(silent)
             try:
                 tick = _decode_tick(message, by_id)
             except InvalidMarketData:
@@ -318,5 +315,5 @@ class DhanMarketDataProvider:
             if last is not None and (tick == last or tick.timestamp < last.timestamp):
                 continue
             previous[tick.symbol] = tick
-            deadlines[tick.symbol] = monotonic() + self._stale_after - max(age, 0)
+            deadline = max(deadline, monotonic() + self._stale_after - max(age, 0))
             yield tick

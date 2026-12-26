@@ -10,7 +10,7 @@ from typing import Callable, Dict, List, Optional
 
 from pydantic import ValidationError
 
-from alphacouncil.alpha.sector_engine import STOCK_TO_SECTOR_LOOKUP, SectorName
+from alphacouncil.alpha.sector_engine import trading_sector
 from alphacouncil.api.contracts import RealMarketRuntimeTelemetryContract
 from alphacouncil.api.errors import (
     CheckpointReadError,
@@ -469,6 +469,29 @@ class LiveTelemetryAdapter:
                 )
             )
 
+        # Daily valuations include open positions, so they replace the closed-trade curve.
+        if tel.get("daily_equity"):
+            equity_curve = [equity_curve[0].model_copy(update={
+                "equity_inr": round(starting_capital, 2), "session": tel["daily_equity"][0]["session"],
+            })]
+            running_peak = previous_equity = starting_capital
+            max_dd_pct = 0.0
+            for idx, day in enumerate(tel["daily_equity"], start=1):
+                # The low may precede this session's gains, so compare it with the earlier peak.
+                max_dd_pct = max(max_dd_pct, round((1 - day["low"] / running_peak) * 100.0, 2))
+                running_peak = max(running_peak, day["equity"])
+                equity_curve.append(
+                    EquityCurvePoint(
+                        step_index=idx,
+                        session=day["session"],
+                        trade_id=f"DAY-{day['session']}",
+                        equity_inr=day["equity"],
+                        net_pnl_inr=round(day["equity"] - previous_equity, 2),
+                        drawdown_pct=round((1 - day["equity"] / running_peak) * 100.0, 2),
+                    )
+                )
+                previous_equity = day["equity"]
+
         committed_capital = deployed_notional + reserved_cash
         cash_util = (
             round((committed_capital / mtm_equity) * 100.0, 2)
@@ -650,6 +673,8 @@ class LiveTelemetryAdapter:
             warnings.append(
                 "Market marks are not currently fresh; open positions show last committed Dhan quote."
             )
+        for paused_symbol, reason in sorted((tel.get("paused_symbols") or {}).items()):
+            warnings.append(f"{paused_symbol} is not trading: {reason}.")
         if not bars_ready:
             warnings.append(
                 "Completed historical NSE candles pending or below 20 sessions; synthetic/mock charts are never substituted."
@@ -965,7 +990,7 @@ class LiveTelemetryAdapter:
         if not bars:
             return SymbolChartResponse(
                 symbol=sym,
-                sector=STOCK_TO_SECTOR_LOOKUP.get(sym, SectorName.NIFTY_AUTO.value),
+                sector=trading_sector(sym).value,
                 session=snapshot.connection.current_session,
                 bars_count=0,
                 replay_cursor_index=0,

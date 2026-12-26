@@ -24,7 +24,7 @@ class MarketDataUnavailable(MarketDataError):
 
 
 class StaleMarketData(MarketDataUnavailable):
-    """At least one subscribed symbol stopped delivering fresh trades."""
+    """The subscription stopped delivering fresh trades."""
 
 
 class MarketDataRateLimited(MarketDataError):

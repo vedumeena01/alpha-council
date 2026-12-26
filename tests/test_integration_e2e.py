@@ -25,7 +25,7 @@ NOW = datetime(2026, 12, 9, 4, 30, tzinfo=timezone.utc)
 
 
 def _offline_calendar() -> NseCalendar:
-    return NseCalendar(start=date(2026, 1, 1), end=date(2026, 12, 31))
+    return NseCalendar()
 
 
 def _offline_config() -> LivePaperConfig:
@@ -246,9 +246,14 @@ def test_e2e_stale_feed_disconnect_and_reconnect_recovery(tmp_path):
         )
         assert client.get("/api/connection?source=live").json()["feed_status"] == "LIVE_FEED_FRESH"
 
-        # Feed goes stale after >5s without TCS tick
+        # A quiet TCS leaves INFY live
         now_clock[0] = NOW + timedelta(seconds=7)
         bot.cycle(now_clock[0], [_tick_event("INFY", 1501.0, 7)])
+        assert client.get("/api/connection?source=live").json()["feed_status"] == "LIVE_FEED_FRESH"
+
+        # The feed is stale once no symbol has traded for the limit
+        now_clock[0] = NOW + timedelta(seconds=13)
+        bot.cycle(now_clock[0])
         stale_conn = client.get("/api/connection?source=live").json()
         assert stale_conn["connection_status"] == "CONNECTED"
         assert stale_conn["feed_status"] == "LIVE_FEED_STALE"
@@ -257,7 +262,7 @@ def test_e2e_stale_feed_disconnect_and_reconnect_recovery(tmp_path):
         assert stale_conn["entry_enabled"] is False
 
         # Stream failure disconnect + explicit error visibility
-        now_clock[0] = NOW + timedelta(seconds=8)
+        now_clock[0] = NOW + timedelta(seconds=14)
         bot.cycle(now_clock[0], [FeedFailure("stream", "MarketDataUnavailable")])
         reconn = client.get("/api/connection?source=live").json()
         assert reconn["stream_state"] == "RECONNECTING"
@@ -265,18 +270,18 @@ def test_e2e_stale_feed_disconnect_and_reconnect_recovery(tmp_path):
         assert reconn["feed_status"] == "LIVE_FEED_STALE"
 
         # Rate-limit/access errors propagate explicitly
-        now_clock[0] = NOW + timedelta(seconds=9)
+        now_clock[0] = NOW + timedelta(seconds=15)
         bot.cycle(now_clock[0], [FeedFailure("stream", "MarketDataRateLimited")])
         limited = client.get("/api/connection?source=live").json()
         assert limited["feed_status"] == "RATE_LIMITED"
         assert limited["market_data_freshness"] == "FEED_UNAVAILABLE"
         assert "MarketDataRateLimited" in limited["market_data_error"]
 
-        # Full reconnect requires fresh ticks for every subscribed symbol
-        now_clock[0] = NOW + timedelta(seconds=10)
+        # Fresh trades recover the feed
+        now_clock[0] = NOW + timedelta(seconds=16)
         bot.cycle(
             now_clock[0],
-            [_tick_event("INFY", 1505.0, 10), _tick_event("TCS", 3510.0, 10)],
+            [_tick_event("INFY", 1505.0, 16), _tick_event("TCS", 3510.0, 16)],
         )
         recovered = client.get("/api/connection?source=live").json()
         assert recovered["feed_status"] == "LIVE_FEED_FRESH"
@@ -303,7 +308,7 @@ def test_e2e_graceful_stop_heartbeat_stale_and_runtime_restart(tmp_path, monkeyp
         bot1.cycle(
             NOW,
             [
-                _offline_history_event(["INFY", "TCS"], n_bars=35),
+                _offline_history_event(["INFY", "TCS"]),
                 _tick_event("INFY", 1495.0, 0),
                 _tick_event("TCS", 3500.0, 0),
             ],

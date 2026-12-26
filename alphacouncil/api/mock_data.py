@@ -8,7 +8,7 @@ checkpoint database exists in `source=auto` mode. All records carry
 from datetime import datetime, timezone
 from typing import Dict, List, Optional
 
-from alphacouncil.alpha.sector_engine import STOCK_TO_SECTOR_LOOKUP, SectorName
+from alphacouncil.alpha.sector_engine import STOCK_TO_SECTOR_LOOKUP, SectorName, trading_sector
 from alphacouncil.alpha.zone_engine import DemandSupplyEngine, TimeframeTier
 from alphacouncil.api.schemas import (
     ActivePositionItem,
@@ -37,6 +37,7 @@ from alphacouncil.api.schemas import (
 )
 from alphacouncil.data.calendar import PointInTimeCalendar
 from alphacouncil.data.feed import Bar, MarketDataFeed
+from alphacouncil.execution.entry_rules import MIN_ENTRY_SCORE, SECTOR_SUPPORT_BONUS, score_demand_zones, sector_support
 from alphacouncil.paper_runtime import DEFAULT_SYMBOLS
 from alphacouncil.risk.circuits import CircuitBandGuard
 
@@ -612,42 +613,29 @@ def scan_signals_for_universe(
     is_mock: bool,
     live_prices: Optional[Dict[str, Optional[float]]] = None,
 ) -> List[TradingSignalItem]:
-    """Read-only DemandSupplyEngine zone scan matching paper_trader scoring rules."""
+    """Read-only zone scan using the same entry rules as the paper engines."""
     import numpy as np
 
     signals: List[TradingSignalItem] = []
-    engine = DemandSupplyEngine()
+    support = sector_support({s: b[:cursor_idx] for s, b in universe_data.items()})
 
     for symbol, full_bars in universe_data.items():
         bars = full_bars[:cursor_idx]
         if len(bars) < 20:
             continue
         opens = np.array([b.open for b in bars])
-        highs = np.array([b.high for b in bars])
-        lows = np.array([b.low for b in bars])
         closes = np.array([b.close for b in bars])
-        atrs = np.array([b.atr14 for b in bars])
         curr_bar = bars[-1]
         observed_price: Optional[float] = (
             live_prices.get(symbol) if live_prices is not None else curr_bar.close
         )
         sma20 = round(float(np.mean(closes[-20:])), 2)
         trend_5d_up = bool(curr_bar.close >= opens[-5]) if len(opens) >= 5 else False
-        sector = STOCK_TO_SECTOR_LOOKUP.get(symbol, SectorName.NIFTY_AUTO.value)
+        sector = trading_sector(symbol).value
+        supported = bool(support[symbol])
+        scored = score_demand_zones(bars, support[symbol])
 
-        zones = engine.scan_for_zones(
-            opens=opens,
-            highs=highs,
-            lows=lows,
-            closes=closes,
-            timeframe=TimeframeTier.DAILY,
-            atr14=atrs,
-        )
-        demand_zones = [
-            z for z in zones if z.is_demand and z.is_fresh and z.proximal_line < curr_bar.close
-        ]
-
-        if not demand_zones:
+        if not scored:
             status = (
                 "IN_POSITION"
                 if symbol in active_symbols
@@ -663,20 +651,22 @@ def scan_signals_for_universe(
                     sma20=sma20,
                     trend_5d_up=trend_5d_up,
                     signal_status=status,
-                    sector_support_active=trend_5d_up,
-                    rationale="No fresh demand zone identified below current close.",
+                    sector_support_active=supported,
+                    rationale="No unbroken demand zone identified below current close.",
                     is_mock=is_mock,
                     is_simulation=True,
                 )
             )
             continue
 
-        candidate = max(demand_zones, key=lambda z: z.proximal_line)
-        freshness = 3.0 if candidate.is_fresh else 1.5
-        strength = 2.0 if candidate.departure_strength >= 2 else 1.0
-        base_cnt = candidate.base_candles_count
-        base_score = 2.0 if 1 <= base_cnt <= 3 else (1.0 if base_cnt <= 5 else 0.0)
-        total_score = round(freshness + strength + base_score, 2)
+        # The zone the bot would trade, or the nearest one when none qualifies.
+        chosen = next((item for item in scored if item.qualifies), scored[0])
+        candidate = chosen.zone
+        total_score = chosen.score
+        condition = "Fresh" if candidate.is_fresh else "Retested"
+        score_text = f"Score {total_score:.1f}/7" + (
+            f" + {SECTOR_SUPPORT_BONUS:.0f} sector support" if supported else ""
+        )
 
         entry_price = round(float(candidate.proximal_line), 2)
         stop_loss = round(float(candidate.distal_line), 2)
@@ -697,21 +687,21 @@ def scan_signals_for_universe(
         elif symbol in pending_symbols:
             status = "PENDING_ORDER"
             rationale = f"Limit buy staged at proximal ₹{entry_price:,.2f} (Score {total_score:.1f}/7)."
-        elif total_score >= 6.5 and stop_loss > 0:
+        elif chosen.qualifies and stop_loss > 0:
             status = "ACTIONABLE_SETUP"
             if dist_pct is not None:
                 rationale = (
-                    f"Fresh {candidate.zone_type.value} {dist_pct:.1f}% below CMP; "
-                    f"Score {total_score:.1f}/7 passes >= 6.5 threshold."
+                    f"{condition} {candidate.zone_type.value} {dist_pct:.1f}% below CMP; "
+                    f"{score_text} passes >= {MIN_ENTRY_SCORE} threshold."
                 )
             else:
                 rationale = (
-                    f"Fresh {candidate.zone_type.value} @ ₹{entry_price:,.2f} "
-                    f"(Score {total_score:.1f}/7 passes >= 6.5 threshold; live quote pending)."
+                    f"{condition} {candidate.zone_type.value} @ ₹{entry_price:,.2f} "
+                    f"({score_text} passes >= {MIN_ENTRY_SCORE} threshold; live quote pending)."
                 )
         else:
             status = "BELOW_THRESHOLD"
-            rationale = f"Fresh demand found but Score {total_score:.1f}/7 < 6.5 baseline."
+            rationale = f"{condition} demand found but {score_text} < {MIN_ENTRY_SCORE} baseline."
 
         signals.append(
             TradingSignalItem(
@@ -729,13 +719,13 @@ def scan_signals_for_universe(
                 target_price=target_price,
                 planned_rrr=2.5,
                 trade_score=total_score,
-                freshness_score=freshness,
-                strength_score=strength,
-                base_score=base_score,
-                sector_support_active=trend_5d_up,
+                freshness_score=chosen.freshness,
+                strength_score=chosen.strength,
+                base_score=chosen.base,
+                sector_support_active=supported,
                 distance_to_entry_pct=dist_pct,
                 zone_type=candidate.zone_type.value,
-                base_candles_count=base_cnt,
+                base_candles_count=candidate.base_candles_count,
                 departure_strength=candidate.departure_strength,
                 rationale=rationale,
                 is_mock=is_mock,
@@ -889,7 +879,7 @@ def build_symbol_chart_payload(
     import numpy as np
 
     sliced = bars[:cursor_idx]
-    sector = STOCK_TO_SECTOR_LOOKUP.get(symbol, SectorName.NIFTY_AUTO.value)
+    sector = trading_sector(symbol).value
     session = sliced[-1].timestamp if sliced else "N/A"
     session_to_idx = {b.timestamp: idx for idx, b in enumerate(sliced)}
 

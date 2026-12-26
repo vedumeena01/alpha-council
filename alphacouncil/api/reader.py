@@ -15,7 +15,7 @@ import sqlite3
 import time
 from typing import Any, Dict, List, Optional, Tuple
 
-from alphacouncil.alpha.sector_engine import STOCK_TO_SECTOR_LOOKUP, SectorName
+from alphacouncil.alpha.sector_engine import trading_sector
 from alphacouncil.api.errors import (
     CheckpointReadError,
     CheckpointValidationError,
@@ -535,7 +535,7 @@ class ReadOnlyCheckpointService:
         if not snapshot.connection.fingerprint_verified:
             return SymbolChartResponse(
                 symbol=symbol.upper(),
-                sector=STOCK_TO_SECTOR_LOOKUP.get(symbol.upper(), SectorName.NIFTY_AUTO.value),
+                sector=trading_sector(symbol.upper()).value,
                 session=snapshot.connection.current_session,
                 bars_count=0,
                 replay_cursor_index=snapshot.connection.replay_cursor_index,

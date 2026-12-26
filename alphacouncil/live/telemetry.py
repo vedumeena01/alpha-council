@@ -43,6 +43,12 @@ def read_telemetry(path: Path, *, now: datetime | None = None, candle_limit: int
         trades = [json.loads(row[0]) for row in db.execute("SELECT payload FROM live_trades ORDER BY id DESC LIMIT 100")]
         orders = [json.loads(row[0]) for row in db.execute("SELECT payload FROM live_orders ORDER BY id DESC LIMIT 100")]
         trade_count = db.execute("SELECT count(*) FROM live_trades").fetchone()[0]
+        # Accounts created before daily valuations existed have no such table yet.
+        has_equity = db.execute("SELECT 1 FROM sqlite_master WHERE name='live_equity'").fetchone()
+        daily_equity = [
+            {**json.loads(payload), "low": low} for low, payload in
+            db.execute("SELECT low, payload FROM live_equity ORDER BY session")
+        ] if has_equity else []
         if candle_limit:
             rows = db.execute("""
                 SELECT symbol, payload FROM (
@@ -61,18 +67,20 @@ def read_telemetry(path: Path, *, now: datetime | None = None, candle_limit: int
     ledger = PaperLedger(config)
     heartbeat_age = (now - state.heartbeat_at).total_seconds()
     alive = not state.stopped and 0 <= heartbeat_age < HEARTBEAT_TIMEOUT_SECONDS
-    all_fresh = len(state.quotes) == len(config.security_ids) and all(
-        -2 <= (now - quote.trade_at).total_seconds() < config.stale_after_seconds for quote in state.quotes.values()
-    )
+    fresh_symbols = {
+        symbol for symbol, quote in state.quotes.items()
+        if -2 <= (now - quote.trade_at).total_seconds() < config.stale_after_seconds
+    }
     feed_status = "FEED_UNAVAILABLE"
     if state.session_open and alive:
-        if state.feed_status == "FRESH" and all_fresh:
+        if state.feed_status == "FRESH" and fresh_symbols:
             feed_status = "LIVE_FEED_FRESH"
         elif state.feed_status in ("ACCESS_ERROR", "RATE_LIMITED"):
             feed_status = state.feed_status
         elif state.feed_status in ("FRESH", "STALE", "RECONNECTING"):
             feed_status = "LIVE_FEED_STALE"
     fresh = feed_status == "LIVE_FEED_FRESH"
+    marks_fresh = fresh and state.positions.keys() <= fresh_symbols
     freshness = feed_status if feed_status.startswith("LIVE_FEED_") else "FEED_UNAVAILABLE"
     equity, exposure = ledger.valuation(state)
     reserved = ledger.reserved(state)
@@ -103,7 +111,15 @@ def read_telemetry(path: Path, *, now: datetime | None = None, candle_limit: int
         "last_strategy_evaluation_utc": _timestamp(state.last_strategy_evaluation_at),
         "current_session": state.session.isoformat() if state.session else None,
         "session_open": state.session_open and alive,
-        "entry_enabled": fresh and state.history_ready and not state.session_halted,
+        "entry_enabled": (
+            fresh and state.history_ready and not state.session_halted
+            and state.positions.keys() - state.paused.keys() <= fresh_symbols
+        ),
+        "strategy_version": state.strategy_version,
+        # A holding without usable history still trades its exits, so it is not paused.
+        "paused_symbols": {s: why for s, why in state.skipped.items() if s not in state.positions} | state.paused,
+        "stale_symbols": sorted(config.security_ids.keys() - fresh_symbols) if state.session_open and alive else [],
+        "daily_equity": daily_equity,
         "symbols": list(config.security_ids),
         "latest_ticks": {symbol: {
             "symbol": symbol, "price": quote.price, "timestamp_utc": _timestamp(quote.trade_at),
@@ -118,7 +134,7 @@ def read_telemetry(path: Path, *, now: datetime | None = None, candle_limit: int
             "mark_to_market_equity_inr": equity,
             "peak_equity_inr": state.peak_equity,
             "current_market_exposure_inr": exposure,
-            "marks_fresh": fresh,
+            "marks_fresh": marks_fresh,
             "open_positions_count": len(state.positions),
             "pending_orders_count": len(state.orders),
             "closed_trades_count": trade_count,

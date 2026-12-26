@@ -29,6 +29,10 @@ def test_live_sqlite_checkpoint_integration_and_immutability(tmp_path):
     try:
         for _ in range(91):
             rt.step()
+        open_count, pending_count, closed_count = (
+            len(rt.engine.active_positions), len(rt.engine.pending_orders), len(rt.engine.completed_trades),
+        )
+        assert min(open_count, pending_count, closed_count) > 0
     finally:
         rt.close()
 
@@ -57,15 +61,15 @@ def test_live_sqlite_checkpoint_integration_and_immutability(tmp_path):
     assert d["connection"]["replay_cursor_index"] == 121
     assert d["connection"]["replay_total_bars"] == 150
     assert d["portfolio"]["starting_capital_inr"] == 100_000.0
-    assert d["portfolio"]["open_positions_count"] == 2
-    assert d["portfolio"]["pending_orders_count"] == 1
-    assert d["portfolio"]["closed_trades_count"] == 6
+    assert d["portfolio"]["open_positions_count"] == open_count
+    assert d["portfolio"]["pending_orders_count"] == pending_count
+    assert d["portfolio"]["closed_trades_count"] == closed_count
     assert len(d["signals"]) == 5
     assert len(d["logs"]) >= 5
 
     # Active positions have mark-to-market unrealized P&L
     positions = client.get("/api/positions?source=sqlite").json()
-    assert len(positions) == 2
+    assert len(positions) == open_count
     for pos in positions:
         assert pos["current_price"] is not None
         assert pos["unrealized_pnl_inr"] is not None
@@ -73,16 +77,16 @@ def test_live_sqlite_checkpoint_integration_and_immutability(tmp_path):
 
     # Pending orders include distance to limit and expiry countdown
     orders = client.get("/api/orders?source=sqlite").json()
-    assert len(orders) == 1
+    assert len(orders) == pending_count
     assert orders[0]["sessions_remaining"] is not None
     assert orders[0]["is_mock"] is False
 
     # Trade filtering works
     all_trades = client.get("/api/trades?source=sqlite").json()
-    assert all_trades["total_count"] == 6
+    assert all_trades["total_count"] == closed_count
     win_trades = client.get("/api/trades?source=sqlite&outcome=win").json()
     loss_trades = client.get("/api/trades?source=sqlite&outcome=loss").json()
-    assert win_trades["filtered_count"] + loss_trades["filtered_count"] == 6
+    assert win_trades["filtered_count"] + loss_trades["filtered_count"] == closed_count
 
     # Chart respects zero-lookahead cursor (121 bars, not 150)
     chart = client.get("/api/charts/RELIANCE?source=sqlite")

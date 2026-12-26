@@ -16,6 +16,13 @@ HOLIDAYS_2026 = frozenset(date.fromisoformat(day) for day in (
     "2026-12-25",
 ))
 
+# Weekday closures from the 2027 list the exchanges published on 2026-12-22. Diwali Laxmi
+# Pujan (October 29) stays closed until NSE announces the Muhurat session times.
+HOLIDAYS_2027 = frozenset(date.fromisoformat(day) for day in (
+    "2027-01-26", "2027-03-10", "2027-03-22", "2027-03-26", "2027-04-14",
+    "2027-04-15", "2027-04-19", "2027-05-17", "2027-06-16", "2027-10-29",
+))
+
 
 @dataclass(frozen=True)
 class MarketSession:
@@ -30,8 +37,8 @@ class MarketSession:
 @dataclass(frozen=True)
 class NseCalendar:
     start: date = date(2026, 1, 1)
-    end: date = date(2026, 12, 31)
-    holidays: frozenset[date] = HOLIDAYS_2026
+    end: date = date(2027, 12, 31)
+    holidays: frozenset[date] = HOLIDAYS_2026 | HOLIDAYS_2027
     overrides: Mapping[date, tuple[time, time] | None] = field(default_factory=dict)
 
     def __post_init__(self) -> None:

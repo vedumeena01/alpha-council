@@ -132,7 +132,7 @@ class ConnectionStatusResponse(BaseModel):
 
 
 class EquityCurvePoint(BaseModel):
-    """Cumulative realized equity progression after closed trades."""
+    """Account value per session (`DAY-` ids), or realized equity after each closed trade."""
 
     step_index: int
     session: str

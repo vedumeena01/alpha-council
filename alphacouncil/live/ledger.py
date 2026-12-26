@@ -1,8 +1,9 @@
 """Durable portfolio model and virtual execution against observed trades."""
 
 from bisect import bisect_right
+from dataclasses import replace
 from datetime import date, datetime
-from math import sqrt
+from math import floor, sqrt
 
 from pydantic import BaseModel, Field
 
@@ -10,6 +11,7 @@ from alphacouncil.execution.friction import IndianMarketFrictionModel
 from alphacouncil.execution.paper_trader import PendingLimitOrder
 from alphacouncil.live.config import LivePaperConfig
 from alphacouncil.live.strategy import StrategyHistory
+from alphacouncil.live.version import STRATEGY_VERSION
 from alphacouncil.risk.kill_switch import IntradayKillSwitch
 from alphacouncil.risk.pre_trade import PreTradeRiskEngine
 
@@ -28,6 +30,7 @@ class Order(BaseModel):
     reserved_cash: float
     adv20: float
     daily_volatility: float
+    strategy_version: str = "unrecorded"
 
 
 class Position(BaseModel):
@@ -58,6 +61,19 @@ class Trade(BaseModel):
     net_pnl: float
 
 
+class DailyEquity(BaseModel):
+    """Account value at the latest valuation of a session."""
+
+    session: date
+    recorded_at: datetime
+    equity: float
+    cash: float
+    exposure: float
+    open_positions: int
+    estimated: bool  # A held stock is paused, so its last known price was used.
+    strategy_version: str
+
+
 class LiveState(BaseModel):
     cash: float
     peak_equity: float
@@ -72,6 +88,10 @@ class LiveState(BaseModel):
     quotes: dict[str, Quote] = Field(default_factory=dict)
     next_order_id: int = 1
     evaluated: set[str] = Field(default_factory=set)
+    paused: dict[str, str] = Field(default_factory=dict)  # Held stocks waiting for an operator check.
+    skipped: dict[str, str] = Field(default_factory=dict)  # Stocks without entries this session.
+    applied_actions: set[str] = Field(default_factory=set)
+    strategy_version: str | None = None
     session_open: bool = False
     stopped: bool = False
     feed_status: str = "UNAVAILABLE"
@@ -166,12 +186,29 @@ class PaperLedger:
             state.orders[setup.symbol] = Order(
                 order_id=state.next_order_id, setup=setup, placed_at=now, shares=shares,
                 reserved_cash=self.cash_required(shares, setup.limit_price), adv20=history.adv20,
-                daily_volatility=history.daily_volatility,
+                daily_volatility=history.daily_volatility, strategy_version=STRATEGY_VERSION,
             )
             state.next_order_id += 1
 
     def finish(self, state: LiveState, symbol: str, status: str, now: datetime, shares: int = 0) -> OrderResult:
         return OrderResult(order=state.orders.pop(symbol), status=status, timestamp=now, filled_shares=shares)
+
+    def adjust_position(self, state: LiveState, symbol: str, factor: float) -> None:
+        """Apply a bonus or split. A fractional share is paid out at its cost."""
+        position = state.positions[symbol]
+        order, setup = position.order, position.order.setup
+        shares = floor(position.shares * factor + 1e-9)
+        entry_price = position.entry_price / factor
+        cost = round(position.shares * position.entry_price, 2)
+        state.cash = round(state.cash + cost - round(shares * entry_price, 2), 2)
+        setup = replace(
+            setup, limit_price=setup.limit_price / factor, stop_loss=setup.stop_loss / factor,
+            target_price=setup.target_price / factor, shares=floor(setup.shares * factor + 1e-9),
+        )
+        state.positions[symbol] = position.model_copy(update={
+            "order": order.model_copy(update={"setup": setup, "shares": shares, "adv20": order.adv20 * factor}),
+            "shares": shares, "entry_price": entry_price, "stop": position.stop / factor,
+        })
 
     def _slip(self, order: Order, observed: float) -> float:
         impact = self.friction.gamma_impact * order.daily_volatility * sqrt(order.shares / order.adv20)

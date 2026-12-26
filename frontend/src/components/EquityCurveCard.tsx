@@ -20,6 +20,7 @@ export function EquityCurveCard({ points, isMock }: EquityCurveCardProps) {
     );
   }
 
+  const isDaily = points.some((p) => p.trade_id.startsWith('DAY-'));
   const width = 420;
   const height = 140;
   const padX = 10;
@@ -56,14 +57,14 @@ export function EquityCurveCard({ points, isMock }: EquityCurveCardProps) {
       <div className="flex items-center justify-between gap-2">
         <div>
           <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-400">
-            Realized Equity Curve
+            {isDaily ? 'Daily Account Value' : 'Realized Equity Curve'}
           </h3>
           <p className={`mt-0.5 font-mono text-sm font-semibold ${pnlColorClass(delta)}`}>
             {formatInr(endEq)} ({formatInr(delta, true)})
           </p>
         </div>
         <span className="rounded bg-slate-800 px-2 py-0.5 font-mono text-[10px] text-slate-300">
-          {isMock ? 'MOCK' : `${points.length - 1} TRADES`}
+          {isMock ? 'MOCK' : `${points.length - 1} ${isDaily ? 'DAYS' : 'TRADES'}`}
         </span>
       </div>
 
@@ -71,7 +72,7 @@ export function EquityCurveCard({ points, isMock }: EquityCurveCardProps) {
         viewBox={`0 0 ${width} ${height}`}
         className="mt-3 h-32 w-full overflow-visible"
         role="img"
-        aria-label="Realized equity curve"
+        aria-label={isDaily ? 'Daily account value' : 'Realized equity curve'}
       >
         <path d={areaPath} fill={fill} />
         <path d={linePath} fill="none" stroke={stroke} strokeWidth="2.2" strokeLinecap="round" />
