@@ -417,6 +417,12 @@ def test_e2e_strict_three_mode_separation_and_no_synthetic_candle_fallback(tmp_p
         == "SYNTHETIC_PAPER_REPLAY"
     )
 
+    # An unreadable live account shows an error, never the replay numbers
+    corrupt = tmp_path / "corrupt.sqlite3"
+    corrupt.write_bytes(b"not a database" * 200)
+    corrupt_client = TestClient(create_app(db_path=str(replay_db), live_db_path=str(corrupt)))
+    assert corrupt_client.get("/api/dashboard?source=auto").status_code == 500
+
     # 6. Passing replay DB as live DB raises validation error instead of mislabeling mode
     wrong_schema_app = create_app(live_db_path=str(replay_db), db_path=str(replay_db))
     wrong_client = TestClient(wrong_schema_app, raise_server_exceptions=False)

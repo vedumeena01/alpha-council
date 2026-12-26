@@ -18,6 +18,7 @@ import {
 import { SignalsTable } from './components/SignalsTable';
 import { TradeHistoryPanel } from './components/TradeHistoryPanel';
 import type {
+  ConnectionStatus,
   DashboardSnapshot,
   SourceQueryMode,
   SymbolChartPayload,
@@ -82,7 +83,7 @@ export function App() {
   const [loadingChart, setLoadingChart] = useState(false);
   const [dashError, setDashError] = useState<string | null>(null);
   const [chartError, setChartError] = useState<string | null>(null);
-  const [isStale, setIsStale] = useState(false);
+  const [refreshFailed, setRefreshFailed] = useState(false);
   const [lastSuccessAtMs, setLastSuccessAtMs] = useState<number | null>(null);
   const [apiLatencyMs, setApiLatencyMs] = useState<number | null>(null);
   const [nowMs, setNowMs] = useState(() => Date.now());
@@ -93,9 +94,14 @@ export function App() {
   const refreshSeqRef = useRef(0);
   const chartEpochRef = useRef(0);
   const snapshotRef = useRef<DashboardSnapshot | null>(null);
+  const sourceChangedRef = useRef(false);
   const selectedSymbolRef = useRef(selectedSymbol);
 
+  // After a source switch the old numbers stay on screen until the new source answers.
+  const sourceChanged = snapshotState !== null && snapshotState.source !== sourceMode;
+  const isStale = refreshFailed || sourceChanged;
   snapshotRef.current = snapshotState?.data ?? null;
+  sourceChangedRef.current = sourceChanged;
   selectedSymbolRef.current = selectedSymbol;
 
   // Persist tab, selected symbol, and source mode in URL across Ctrl+R / Ctrl+Shift+R reloads.
@@ -265,7 +271,7 @@ export function App() {
           setDashError(failureMessage);
           setChartError(failureMessage);
           if (snapshotRef.current !== null) {
-            setIsStale(true);
+            setRefreshFailed(true);
           }
           return;
         }
@@ -279,7 +285,7 @@ export function App() {
         setChartData(syncedChart);
         setChartError(null);
         setDashError(null);
-        setIsStale(false);
+        setRefreshFailed(false);
         const completedAt = Date.now();
         setApiLatencyMs(totalLatency);
         setLastSuccessAtMs(completedAt);
@@ -293,7 +299,7 @@ export function App() {
             (err as Error).message || 'Failed to refresh dashboard telemetry';
           setDashError(message);
           if (snapshotRef.current !== null) {
-            setIsStale(true);
+            setRefreshFailed(true);
           }
         }
       } finally {
@@ -340,6 +346,11 @@ export function App() {
       inFlightControllerRef.current?.abort();
       inFlightControllerRef.current = null;
       symbolAbortRef.current?.abort();
+
+      if (sourceChangedRef.current) {
+        void refreshAll('manual');
+        return;
+      }
 
       const activeSnapshot = snapshotRef.current;
       if (!activeSnapshot || !activeSnapshot.charts_available.includes(normalized)) {
@@ -398,7 +409,7 @@ export function App() {
             setChartError(
               (err as Error).message || `Failed to load chart for ${normalized}`
             );
-            setIsStale(true);
+            setRefreshFailed(true);
           }
         })
         .finally(() => {
@@ -467,6 +478,22 @@ export function App() {
     );
   }
 
+  // Old health fields must not look live while refreshes fail.
+  const connection: ConnectionStatus = isStale
+    ? {
+        ...snapshot.connection,
+        process_heartbeat_status:
+          snapshot.connection.process_heartbeat_status === 'ALIVE'
+            ? 'STALE'
+            : snapshot.connection.process_heartbeat_status,
+        market_data_freshness: 'UNAVAILABLE',
+        feed_status: null,
+        stream_state: null,
+        session_open: null,
+        entry_enabled: false,
+        marks_fresh: false,
+      }
+    : snapshot.connection;
   const isMock = snapshot.safety.is_mock;
   const isDisconnected = snapshot.connection.connection_status === 'DISCONNECTED';
   const chartSymbols =
@@ -478,7 +505,7 @@ export function App() {
     <div className="min-h-screen bg-[#070b12] text-slate-100">
       <SafetyBanner
         safety={snapshot.safety}
-        connection={snapshot.connection}
+        connection={connection}
         sourceMode={sourceMode}
         onSourceModeChange={setSourceMode}
         activeTab={activeTab}
@@ -500,8 +527,14 @@ export function App() {
             data-testid="stale-warning-banner"
             className="rounded-xl border border-rose-500/50 bg-rose-950/35 px-4 py-3 font-mono text-xs text-rose-100"
           >
-            <strong className="text-rose-300">STALE DATA WARNING:</strong> Latest refresh
-            failed ({dashError ?? 'connection lost'}). Showing last consistent snapshot from{' '}
+            <strong className="text-rose-300">STALE DATA WARNING:</strong>{' '}
+            {sourceChanged
+              ? `These numbers are from the previous source (${snapshot.safety.mode_label}). `
+              : ''}
+            {refreshFailed || dashError
+              ? `Latest refresh failed (${dashError ?? chartError ?? 'connection lost'}).`
+              : 'Loading the selected source.'}{' '}
+            Showing last consistent snapshot from{' '}
             <strong>{lastRefreshTimeFormatted}</strong>
             {freshnessAgeSec !== null ? ` (${freshnessAgeSec}s ago)` : ''}. Real data is
             preserved and will recover automatically when backend reconnects.
@@ -637,7 +670,7 @@ export function App() {
             />
 
             <ConnectionAndLogsPanel
-              connection={snapshot.connection}
+              connection={connection}
               logs={snapshot.logs}
               isStale={isStale}
               freshnessLevel={freshnessLevel}
@@ -706,7 +739,7 @@ export function App() {
 
         {activeTab === 'logs' && (
           <ConnectionAndLogsPanel
-            connection={snapshot.connection}
+            connection={connection}
             logs={snapshot.logs}
             isStale={isStale}
             freshnessLevel={freshnessLevel}

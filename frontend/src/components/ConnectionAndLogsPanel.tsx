@@ -146,7 +146,8 @@ export function ConnectionAndLogsPanel({
                 <span>
                   Session:{' '}
                   <strong className={connection.session_open ? 'text-emerald-300' : 'text-amber-300'}>
-                    {connection.current_session} ({connection.session_open ? 'OPEN' : 'CLOSED'})
+                    {connection.current_session} (
+                    {connection.session_open == null ? 'UNKNOWN' : connection.session_open ? 'OPEN' : 'CLOSED'})
                   </strong>
                 </span>
                 <span>

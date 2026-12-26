@@ -1,6 +1,5 @@
 import io
 import json
-import sqlite3
 import threading
 from datetime import date, datetime, time, timedelta
 from pathlib import Path
@@ -127,34 +126,6 @@ def test_trade_journal_rollover_and_initial_failed_read():
     assert events[-1]["key"] == "trade:65"
 
 
-def test_close_outside_telemetry_window(monkeypatch):
-    ids = [5, 9]
-
-    def trade(n):
-        return {"position": {"order": {"order_id": n, "setup": {"symbol": "ITC"}}},
-                "exit_reason": "TARGET", "net_pnl": 20}
-
-    def read(path, *, now):
-        return dict(HEALTHY, portfolio={"closed_trades_count": len(ids)}, recent_trades=[trade(9)])
-
-    def journal(path):
-        db = sqlite3.connect(":memory:")
-        db.execute("CREATE TABLE live_trades (id INTEGER PRIMARY KEY, payload TEXT)")
-        db.executemany("INSERT INTO live_trades VALUES (?, ?)", [(n, json.dumps(trade(n))) for n in ids])
-        db.commit()
-        return db
-
-    monkeypatch.setattr(alerts, "read_telemetry", read)
-    monkeypatch.setattr(alerts, "open_read_only", journal)
-    lines = []
-    watcher = alerts.AlertWatcher(CALENDAR, [lines.append])
-    watcher.poll(watcher.read(Path("db"), NOW), NOW)
-    ids.append(2)
-    for _ in range(2):
-        watcher.poll(watcher.read(Path("db"), NOW), NOW)
-    assert [json.loads(line)["key"] for line in lines] == ["trade:2"]
-
-
 def test_failed_sinks_retry_only_telegram():
     local, attempts = [], []
 
@@ -263,7 +234,9 @@ def test_alert_command_runs_without_credentials(monkeypatch, tmp_path):
 def test_stopped_bot_does_not_clear_a_quiet_holding():
     events = []
     watcher = alerts.AlertWatcher(CALENDAR, [lambda line: events.append(json.loads(line))])
-    watcher.poll(dict(HEALTHY, positions={"INFY": {}}, stale_symbols=["INFY"]), NOW)
+    quiet = dict(HEALTHY, positions={"INFY": {}}, stale_symbols=["INFY"])
+    watcher.poll(quiet, OPEN)
+    watcher.poll(quiet, NOW)
     watcher.poll(dict(HEALTHY, positions={"INFY": {}}, process_heartbeat_status="STALE"), NOW)
     assert [(e["event"], e["key"]) for e in events] == [("alert", "quiet:INFY"), ("alert", "heartbeat")]
     watcher.poll(HEALTHY, NOW)
@@ -280,3 +253,19 @@ def test_history_load_after_a_midday_start_gets_its_grace_period():
     assert not events
     watcher.poll(loading, noon + timedelta(minutes=5))
     assert events == ["history"]
+
+
+def test_restart_during_market_hours_gets_time_to_connect():
+    events = []
+    watcher = alerts.AlertWatcher(CALENDAR, [lambda line: events.append(json.loads(line))])
+    noon = OPEN + timedelta(hours=3)
+    starting = dict(HEALTHY, feed_status="LIVE_FEED_STALE", runtime_instance_id="a",
+                    positions={"INFY": {}}, stale_symbols=["INFY"])
+    watcher.poll(starting, noon)
+    watcher.poll(starting, noon + timedelta(minutes=2))
+    assert not events
+    watcher.poll(starting, noon + timedelta(seconds=121))
+    assert {e["key"] for e in events} == {"feed", "quiet:INFY"}
+    # Another restart without a price must not report that the problem cleared.
+    watcher.poll(dict(starting, runtime_instance_id="b"), noon + timedelta(minutes=4))
+    assert {e["event"] for e in events} == {"alert"}

@@ -47,7 +47,7 @@ class RevisionMismatchError(RuntimeError):
         self.status_code = 409
 
 
-def sqlite_has_table(db_path: Path, table_name: str) -> bool:
+def sqlite_has_table(db_path: Path, table_name: str, *, if_unreadable: bool = False) -> bool:
     """Inspects an existing SQLite database read-only to check whether a table exists."""
     if not db_path.exists() or not db_path.is_file():
         return False
@@ -61,7 +61,7 @@ def sqlite_has_table(db_path: Path, table_name: str) -> bool:
         ).fetchone()
         return row is not None
     except sqlite3.Error:
-        return False
+        return if_unreadable
     finally:
         if conn is not None:
             conn.close()

@@ -433,7 +433,8 @@ class ReadOnlyCheckpointService:
 
     def _resolve_live_db_path(self) -> Tuple[Path, bool]:
         live_path = Path(self.config.live_db_path)
-        if sqlite_has_table(live_path, "live_checkpoint"):
+        # An unreadable live account must show its error, not the replay database.
+        if sqlite_has_table(live_path, "live_checkpoint", if_unreadable=True):
             return live_path, True
         replay_path = Path(self.config.db_path)
         if not live_path.exists() and sqlite_has_table(replay_path, "live_checkpoint"):
@@ -750,9 +751,8 @@ class ReadOnlyCheckpointService:
         wins = [t for t in trades if t.net_pnl_inr > 0]
         losses = [t for t in trades if t.net_pnl_inr <= 0]
         win_rate = round((len(wins) / len(trades)) * 100.0, 2) if trades else 0.0
-        gross_wins = sum(t.gross_pnl_inr for t in wins)
-        gross_losses = abs(sum(t.gross_pnl_inr for t in losses))
-        profit_factor = round(gross_wins / gross_losses, 2) if gross_losses > 0 else (None if not wins else 999.0)
+        net_losses = abs(sum(t.net_pnl_inr for t in losses))
+        profit_factor = round(sum(t.net_pnl_inr for t in wins) / net_losses, 2) if net_losses > 0 else None
         avg_rrr = (
             round(sum(t.realized_rrr for t in trades) / len(trades), 2) if trades else 0.0
         )

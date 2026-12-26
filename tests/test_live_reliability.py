@@ -3,6 +3,7 @@
 from contextlib import closing
 from dataclasses import replace
 from datetime import date, datetime, timedelta, timezone
+import json
 from threading import Event
 
 from pydantic import ValidationError
@@ -125,6 +126,53 @@ def test_reviewed_real_crash_uses_the_stop(held):
         step(bot, later, tick("INFY", 60, later))
         assert "INFY" not in bot.state.positions
         assert not bot.state.paused
+
+
+def test_reviewed_move_does_not_hide_the_next_jump(held):
+    store, bot = reopen(held)
+    with closing(store):
+        step(bot, NEXT, tick("INFY", 80, NEXT))
+        assert bot.state.paused
+    # Reviewed as real, but the stock has no further trade that day.
+    store, bot = reopen(held, {"INFY": {EX_DATE: 1}})
+    with closing(store):
+        step(bot, NEXT + timedelta(hours=1))
+        assert bot.state.quotes["INFY"].price == 80
+        friday = NEXT + timedelta(days=1)
+        step(bot, friday, tick("INFY", 40, friday))
+        assert bot.state.paused == {"INFY": "CHECK_PRICE_GAP_2026-12-11"}
+        assert "INFY" in bot.state.positions
+
+
+def test_exit_impact_uses_the_shares_that_were_filled(held):
+    store, bot = reopen(held)
+    with closing(store):
+        position = bot.state.positions["INFY"]
+        position.order.shares = position.shares * 100
+        quote = runtime.Quote(price=90, trade_at=NEXT, received_at=NEXT)
+        slip = bot.ledger._slip(position.order, position.shares, 90)
+        assert bot.ledger.exit(bot.state, "INFY", quote).exit_price == pytest.approx(90 - slip)
+
+
+def test_dashboard_totals_cover_every_trade_and_profit_factor_is_after_fees(held):
+    store, bot = reopen(held)
+    with closing(store):
+        step(bot, NEXT, tick("INFY", 90, NEXT))
+        payload = json.loads(store.db.execute("SELECT payload FROM live_trades").fetchone()[0])
+        rows = []
+        for n in range(2, 152):
+            # Every third trade gains before fees and loses after them.
+            payload["gross_pnl"], payload["net_pnl"] = (10, -5) if n % 3 == 0 else (30, 20)
+            payload["position"]["order"]["order_id"] = n
+            rows.append((n, json.dumps(payload)))
+        with store.db:
+            store.db.execute("DELETE FROM live_trades")
+            store.db.executemany("INSERT INTO live_trades VALUES (?, ?)", rows)
+        portfolio = LiveTelemetryAdapter(held, clock=lambda: NEXT).get_dashboard().portfolio
+        assert portfolio.closed_trades_count == 150
+        assert (portfolio.winning_trades_count, portfolio.losing_trades_count) == (100, 50)
+        assert portfolio.net_realized_pnl_inr == 1750
+        assert portfolio.profit_factor == 8
 
 
 def test_ex_date_on_a_holiday_does_not_raise_the_stop_from_old_candles(held):

@@ -1,7 +1,7 @@
 """Independent operator alerts for the read-only live paper account."""
 
 from collections.abc import Callable
-from contextlib import closing, suppress
+from contextlib import suppress
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 import json
@@ -12,7 +12,6 @@ from typing import Literal
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 from alphacouncil.live.calendar import IST, MarketSession, NseCalendar
-from alphacouncil.live.store import open_read_only
 from alphacouncil.live.telemetry import read_telemetry
 
 FEED_GRACE = timedelta(minutes=2)
@@ -29,14 +28,15 @@ class Condition:
 
 
 def _stale_since(
-    snapshot: dict, session: MarketSession | None, since: datetime | None,
+    snapshot: dict, session: MarketSession | None, since: datetime | None, started: datetime | None = None,
 ) -> datetime | None:
     freshness = snapshot.get("market_data_freshness", snapshot.get("feed_status"))
     if not session or freshness == "LIVE_FEED_FRESH":
         return None
     tick = snapshot.get("last_market_tick_utc")
-    start = since or (datetime.fromisoformat(tick) if tick else session.opens)
-    return max(session.opens, start)
+    if since is None:
+        since = max(datetime.fromisoformat(tick) if tick else session.opens, started or session.opens)
+    return max(session.opens, since)
 
 
 def _history_missing(snapshot: dict, session: MarketSession, calendar: NseCalendar) -> bool:
@@ -50,6 +50,7 @@ def _history_missing(snapshot: dict, session: MarketSession, calendar: NseCalend
 def conditions(
     snapshot: dict | None, now: datetime, calendar: NseCalendar, *,
     stale_since: datetime | None = None, history_since: datetime | None = None,
+    started: datetime | None = None,
 ) -> list[Condition]:
     active = []
     days = (calendar.end - now.astimezone(IST).date()).days
@@ -72,7 +73,7 @@ def conditions(
     if status == "RATE_LIMITED" or error.endswith(": MarketDataRateLimited"):
         active.append(Condition("rate_limit", "warning", "Market data requests are rate limited."))
     if session:
-        since = _stale_since(snapshot, session, stale_since)
+        since = _stale_since(snapshot, session, stale_since, started)
         if since and now - since > FEED_GRACE:
             active.append(Condition("feed", "critical", "Market data is stale. Paper fills are paused."))
         if now - max(session.opens, history_since or session.opens) >= HISTORY_GRACE:
@@ -92,8 +93,8 @@ def conditions(
     if session:
         for symbol in held.keys() & set(snapshot.get("stale_symbols", [])) - paused.keys():
             tick = snapshot.get("latest_ticks", {}).get(symbol)
-            last = max(session.opens, datetime.fromisoformat(tick["timestamp_utc"])) if tick else session.opens
-            if now - last > FEED_GRACE:
+            last = datetime.fromisoformat(tick["timestamp_utc"]) if tick else session.opens
+            if now - max(session.opens, last, started or session.opens) > FEED_GRACE:
                 message = f"No recent price for held {symbol}. Its stop cannot run and new entries are paused."
                 active.append(Condition(f"quiet:{symbol}", "critical", message))
     return active
@@ -135,6 +136,8 @@ class AlertWatcher:
         self.trade_ids: set[int] | None = None
         self.stale_since: datetime | None = None
         self.history_since: datetime | None = None
+        self.instance: str | None = None
+        self.started: datetime | None = None  # When this run of the bot was first seen.
 
     def _send(self, now: datetime, event: str, condition: Condition) -> None:
         line = json.dumps({
@@ -153,14 +156,18 @@ class AlertWatcher:
     def poll(self, snapshot: dict | None, now: datetime) -> None:
         if snapshot is not None:
             session = self.calendar.active(now)
-            self.stale_since = _stale_since(snapshot, session, self.stale_since)
-            # A bot started during market hours needs time to load history.
+            instance = snapshot.get("runtime_instance_id")
+            if self.started is None or instance != self.instance:
+                self.instance, self.started = instance, now
+            # A bot started during market hours needs time to connect and to load history.
+            self.stale_since = _stale_since(snapshot, session, self.stale_since, self.started)
             missing = session is not None and _history_missing(snapshot, session, self.calendar)
             self.history_since = (self.history_since or now) if missing else None
             self._trades(snapshot, now)
 
         current = conditions(
             snapshot, now, self.calendar, stale_since=self.stale_since, history_since=self.history_since,
+            started=self.started,
         )
         for condition in current:
             prior = self.active.get(condition.key)
@@ -174,8 +181,13 @@ class AlertWatcher:
         for key in self.active.keys() - {item.key for item in current}:
             if snapshot is None and key != "calendar_end":
                 continue  # A failed read cannot confirm recovery.
-            if key.startswith("quiet:") and snapshot and snapshot.get("process_heartbeat_status") != "ALIVE":
-                continue  # Neither can a stopped bot.
+            symbol = key.removeprefix("quiet:")
+            if symbol != key and snapshot and (
+                snapshot.get("process_heartbeat_status") != "ALIVE"
+                or symbol in snapshot.get("positions", {}).keys() & set(snapshot.get("stale_symbols", []))
+                - snapshot.get("paused_symbols", {}).keys()
+            ):
+                continue  # Neither can a stopped bot, nor one that restarted without a new price.
             old, _ = self.active.pop(key)
             self._send(now, "recovery", Condition(key, old.severity, f"Cleared: {old.message}"))
 
@@ -202,26 +214,6 @@ class AlertWatcher:
         else:
             self.trade_ids.update(ids)
 
-    def read(self, db: Path, now: datetime) -> dict:
-        snapshot = read_telemetry(db, now=now)
-        count = snapshot["portfolio"]["closed_trades_count"]
-        known = self.trade_ids or set()
-        # The snapshot is capped and sorted by entry order ID, not exit time.
-        if count > len(snapshot["recent_trades"]) and count > len(known):
-            with closing(open_read_only(db)) as connection:
-                connection.execute("BEGIN")
-                ids = {row[0] for row in connection.execute("SELECT id FROM live_trades")}
-                if self.trade_ids is None:
-                    self.trade_ids = ids
-                else:
-                    snapshot["recent_trades"] = [
-                        json.loads(connection.execute(
-                            "SELECT payload FROM live_trades WHERE id=?", (order_id,),
-                        ).fetchone()[0])
-                        for order_id in sorted(ids - known, reverse=True)
-                    ]
-        return snapshot
-
 
 def watch(
     db: Path, calendar: NseCalendar, log_path: Path, stop: threading.Event, interval: float = 15.0,
@@ -235,7 +227,7 @@ def watch(
     while not stop.is_set():
         now = datetime.now(timezone.utc)
         try:
-            snapshot = watcher.read(db, now)
+            snapshot = read_telemetry(db, now=now)
         except Exception:
             snapshot = None
         watcher.poll(snapshot, now)

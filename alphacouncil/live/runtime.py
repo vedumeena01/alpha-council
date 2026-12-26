@@ -218,6 +218,10 @@ class LivePaperRuntime:
                 if quote is not None and quote.trade_at.astimezone(IST).date() < ex_date:
                     quote.price /= factor
                     state.paused.pop(symbol, None)
+                    seen = state.paused_quotes.pop(symbol, None)
+                    # A move confirmed as real is the new reference, or it would hide the next jump.
+                    if factor == 1 and seen is not None and seen.trade_at.astimezone(IST).date() >= ex_date:
+                        state.quotes[symbol] = seen
 
     def _hold_for_gap(
         self, state: LiveState, tick: TradeTick, day: date, now: datetime, orders: list[OrderResult],
@@ -227,7 +231,11 @@ class LivePaperRuntime:
         An unrecorded bonus or split looks like a crash and would otherwise trigger the stop.
         """
         symbol = tick.symbol
+        quote = Quote(price=tick.price, trade_at=tick.timestamp, received_at=now)
         if symbol in state.paused:
+            seen = state.paused_quotes.get(symbol)
+            if seen is not None and seen.trade_at.astimezone(IST).date() == day and tick.timestamp > seen.trade_at:
+                state.paused_quotes[symbol] = quote
             return True
         previous = state.quotes.get(symbol)
         if previous is None or not is_large_gap(previous.price, tick.price):
@@ -240,6 +248,7 @@ class LivePaperRuntime:
         if symbol not in state.positions:
             return False
         state.paused[symbol] = f"CHECK_PRICE_GAP_{day.isoformat()}"
+        state.paused_quotes[symbol] = quote
         return True
 
     def _fresh(self, state: LiveState, symbol: str, now: datetime) -> bool:

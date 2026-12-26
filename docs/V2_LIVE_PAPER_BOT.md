@@ -64,7 +64,7 @@ If a held stock opens more than 15% from its last recorded price with nothing re
 
 ## Dashboard telemetry v1
 
-`alphacouncil.live.telemetry.read_telemetry(Path(...))` returns one consistent committed snapshot after the first process heartbeat. Pass `candle_limit` to include recent completed candles for each symbol in the same revision. `read_candles(Path(...), symbol, limit=180)` reads the completed candles for one symbol in ascending session order. The journal retains terminal orders and closed trades in SQLite. The snapshot includes up to 100 rows from each journal.
+`alphacouncil.live.telemetry.read_telemetry(Path(...))` returns one consistent committed snapshot after the first process heartbeat. Pass `candle_limit` to include recent completed candles for each symbol in the same revision. `read_candles(Path(...), symbol, limit=180)` reads the completed candles for one symbol in ascending session order. The journal retains terminal orders and closed trades in SQLite. The snapshot includes every closed trade and the latest 100 terminal orders.
 
 | Field | Meaning |
 | --- | --- |

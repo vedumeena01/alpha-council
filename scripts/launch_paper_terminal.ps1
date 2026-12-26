@@ -46,6 +46,12 @@ param(
 Set-StrictMode -Version Latest
 $ErrorActionPreference = "Stop"
 
+function Start-Python([string[]]$Arguments) {
+    # Start-Process joins arguments without quoting, which splits paths that contain spaces.
+    $Quoted = $Arguments | ForEach-Object { '"' + $_ + '"' }
+    Start-Process -FilePath $PythonExe -ArgumentList $Quoted -WorkingDirectory $RepoRoot -NoNewWindow -PassThru
+}
+
 $RepoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
 Push-Location $RepoRoot
 
@@ -53,6 +59,8 @@ $RuntimeProcess = $null
 $ApiProcess = $null
 $AlertProcess = $null
 $Prompted = $false
+$SavedId = $env:DHAN_CLIENT_ID
+$SavedToken = $env:DHAN_ACCESS_TOKEN
 
 try {
     $VenvPython = Join-Path $RepoRoot ".venv\Scripts\python.exe"
@@ -105,20 +113,18 @@ try {
         }
         Write-Host "[Alpha Council V2] Starting Real Market Paper Runtime (read-only Dhan market data -> $LiveDb)..." -ForegroundColor Green
         $LiveArgs = @("-m", "alphacouncil.live", "run", "--config", $LiveConfig, "--db", $LiveDb)
-        $RuntimeProcess = Start-Process -FilePath $PythonExe -ArgumentList $LiveArgs -WorkingDirectory $RepoRoot -NoNewWindow -PassThru
-        if ($Prompted) {
-            # Only the runtime needs the credentials.
-            Remove-Item Env:DHAN_CLIENT_ID, Env:DHAN_ACCESS_TOKEN -ErrorAction SilentlyContinue
-        }
+        $RuntimeProcess = Start-Python $LiveArgs
+        # Only the runtime needs the credentials. Values that were already set come back on exit.
+        Remove-Item Env:DHAN_CLIENT_ID, Env:DHAN_ACCESS_TOKEN -ErrorAction SilentlyContinue
         $AlertArgs = @("-m", "alphacouncil.live", "alerts", "--config", $LiveConfig, "--db", $LiveDb, "--log", $AlertLog)
         # Let the first heartbeat land so a normal start raises no alert.
         Start-Sleep -Seconds 3
-        $AlertProcess = Start-Process -FilePath $PythonExe -ArgumentList $AlertArgs -WorkingDirectory $RepoRoot -NoNewWindow -PassThru
+        $AlertProcess = Start-Python $AlertArgs
     } elseif ($Mode -eq "Replay") {
         $SourceQuery = "sqlite"
         Write-Host "[Alpha Council V2] Starting Synthetic Paper Replay Runtime ($ReplayDb, bars=$Bars, interval=${IntervalSeconds}s)..." -ForegroundColor Cyan
         $ReplayArgs = @("-m", "alphacouncil.paper_runtime", "--db", $ReplayDb, "--bars", "$Bars", "--interval", "$IntervalSeconds")
-        $RuntimeProcess = Start-Process -FilePath $PythonExe -ArgumentList $ReplayArgs -WorkingDirectory $RepoRoot -NoNewWindow -PassThru
+        $RuntimeProcess = Start-Python $ReplayArgs
     }
 
     Write-Host "[Alpha Council V2] Starting Read-Only Dashboard API at http://${ApiHost}:${Port}/?source=${SourceQuery}..." -ForegroundColor Cyan
@@ -130,7 +136,7 @@ try {
         "--host", $ApiHost,
         "--port", "$Port"
     )
-    $ApiProcess = Start-Process -FilePath $PythonExe -ArgumentList $ApiArgs -WorkingDirectory $RepoRoot -NoNewWindow -PassThru
+    $ApiProcess = Start-Python $ApiArgs
 
     $BaseUrl = "http://${ApiHost}:${Port}/?source=${SourceQuery}"
     $HealthUrl = "http://${ApiHost}:${Port}/api/health?source=${SourceQuery}"
@@ -164,11 +170,19 @@ try {
         if ($Mode -eq "RealMarket" -and $RuntimeProcess.HasExited) {
             throw "The paper bot stopped. Start this script again to resume the same account."
         }
+        if ($null -ne $AlertProcess -and $AlertProcess.HasExited) {
+            Write-Warning "Alerts stopped. The bot is still running. Start this script again to restore them."
+            $AlertProcess = $null
+        }
         Start-Sleep -Seconds 1
     }
+    throw "The dashboard stopped, so everything was stopped. Start this script again to resume the same account."
 } finally {
     if ($Prompted) {
         Remove-Item Env:DHAN_CLIENT_ID, Env:DHAN_ACCESS_TOKEN -ErrorAction SilentlyContinue
+    } else {
+        $env:DHAN_CLIENT_ID = $SavedId
+        $env:DHAN_ACCESS_TOKEN = $SavedToken
     }
     if ($null -ne $AlertProcess -and (-not $AlertProcess.HasExited)) {
         Stop-Process -Id $AlertProcess.Id -Force -ErrorAction SilentlyContinue

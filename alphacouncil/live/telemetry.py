@@ -40,9 +40,8 @@ def read_telemetry(path: Path, *, now: datetime | None = None, candle_limit: int
         ).fetchone()
         if version != SCHEMA_VERSION:
             raise ValueError("Unsupported live checkpoint version")
-        trades = [json.loads(row[0]) for row in db.execute("SELECT payload FROM live_trades ORDER BY id DESC LIMIT 100")]
+        trades = [json.loads(row[0]) for row in db.execute("SELECT payload FROM live_trades ORDER BY id DESC")]
         orders = [json.loads(row[0]) for row in db.execute("SELECT payload FROM live_orders ORDER BY id DESC LIMIT 100")]
-        trade_count = db.execute("SELECT count(*) FROM live_trades").fetchone()[0]
         # Accounts created before daily valuations existed have no such table yet.
         has_equity = db.execute("SELECT 1 FROM sqlite_master WHERE name='live_equity'").fetchone()
         daily_equity = [
@@ -138,7 +137,7 @@ def read_telemetry(path: Path, *, now: datetime | None = None, candle_limit: int
             "marks_fresh": marks_fresh,
             "open_positions_count": len(state.positions),
             "pending_orders_count": len(state.orders),
-            "closed_trades_count": trade_count,
+            "closed_trades_count": len(trades),
         },
         "risk": {
             "is_session_halted": state.session_halted,

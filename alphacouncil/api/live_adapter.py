@@ -354,8 +354,10 @@ class LiveTelemetryAdapter:
                 )
             )
 
-        # Recent closed trades returned newest-first by read_telemetry; process chronologically for curve.
-        raw_trades_chronological = list(reversed(tel.get("recent_trades", [])))
+        # The journal is in entry order. Process closed trades in exit order for the curve.
+        raw_trades_chronological = sorted(
+            tel.get("recent_trades", []), key=lambda tr: _parse_iso(str(tr["exit_at"]))
+        )
         trades: List[TradeHistoryItem] = []
         for tr in raw_trades_chronological:
             pos = tr["position"]
@@ -423,20 +425,10 @@ class LiveTelemetryAdapter:
         wins = [t for t in trades if t.net_pnl_inr > 0]
         losses = [t for t in trades if t.net_pnl_inr <= 0]
         win_rate = round((len(wins) / len(trades)) * 100.0, 2) if trades else 0.0
-        gross_wins = sum(t.gross_pnl_inr for t in wins)
-        gross_losses = abs(sum(t.gross_pnl_inr for t in losses))
-        profit_factor = (
-            round(gross_wins / gross_losses, 2)
-            if gross_losses > 0
-            else (None if not wins else 999.0)
-        )
+        net_losses = abs(sum(t.net_pnl_inr for t in losses))
+        profit_factor = round(sum(t.net_pnl_inr for t in wins) / net_losses, 2) if net_losses > 0 else None
         avg_rrr = round(sum(t.realized_rrr for t in trades) / len(trades), 2) if trades else 0.0
 
-        curve_start_equity = (
-            starting_capital
-            if closed_count_total <= len(trades)
-            else round(realized_equity - net_realized, 2)
-        )
         start_session = (
             str(tel.get("history_as_of_session") or tel.get("current_session") or "START")
         )
@@ -445,13 +437,13 @@ class LiveTelemetryAdapter:
                 step_index=0,
                 session=start_session,
                 trade_id="ACCOUNT-START",
-                equity_inr=round(curve_start_equity, 2),
+                equity_inr=round(starting_capital, 2),
                 net_pnl_inr=0.0,
                 drawdown_pct=0.0,
             )
         ]
-        running_eq = curve_start_equity
-        running_peak = curve_start_equity
+        running_eq = starting_capital
+        running_peak = starting_capital
         max_dd_pct = 0.0
         for idx, t in enumerate(trades, start=1):
             running_eq = round(running_eq + t.net_pnl_inr, 2)

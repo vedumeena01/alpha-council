@@ -89,6 +89,7 @@ class LiveState(BaseModel):
     next_order_id: int = 1
     evaluated: set[str] = Field(default_factory=set)
     paused: dict[str, str] = Field(default_factory=dict)  # Held stocks waiting for an operator check.
+    paused_quotes: dict[str, Quote] = Field(default_factory=dict)  # Their last price on the day of the jump.
     skipped: dict[str, str] = Field(default_factory=dict)  # Stocks without entries this session.
     applied_actions: set[str] = Field(default_factory=set)
     strategy_version: str | None = None
@@ -210,8 +211,8 @@ class PaperLedger:
             "shares": shares, "entry_price": entry_price, "stop": position.stop / factor,
         })
 
-    def _slip(self, order: Order, observed: float) -> float:
-        impact = self.friction.gamma_impact * order.daily_volatility * sqrt(order.shares / order.adv20)
+    def _slip(self, order: Order, shares: int, observed: float) -> float:
+        impact = self.friction.gamma_impact * order.daily_volatility * sqrt(shares / order.adv20)
         return observed * min(0.05, self.config.slippage_bps / 10_000 + impact)
 
     def fill(self, state: LiveState, symbol: str, quote: Quote) -> OrderResult | None:
@@ -221,7 +222,7 @@ class PaperLedger:
             return None
         if quote.price <= order.setup.stop_loss:
             return self.finish(state, symbol, "STOP_INVALIDATION", quote.received_at)
-        slip = self._slip(order, quote.price)
+        slip = self._slip(order, order.shares, quote.price)
         fill_price = quote.price + slip
         if fill_price > order.setup.limit_price:
             return None
@@ -240,7 +241,7 @@ class PaperLedger:
         position = state.positions[symbol]
         if quote.trade_at <= position.entry_at:
             return None
-        slip = self._slip(position.order, quote.price)
+        slip = self._slip(position.order, position.shares, quote.price)
         fill_price = quote.price - slip
         if quote.price <= position.stop:
             reason = "TRAILING_STOP_EXIT" if position.stop > position.order.setup.stop_loss else "STOP_LOSS_HIT"

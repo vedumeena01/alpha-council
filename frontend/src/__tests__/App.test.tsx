@@ -1141,4 +1141,56 @@ describe('Alpha Council V2 Dashboard', () => {
     });
     expect(window.location.search).toContain('source=mock');
   });
+
+  it('never presents the previous source or a lost connection as live', async () => {
+    let liveFails = true;
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      const live = url.includes('source=live');
+      if (live && liveFails) {
+        return new Response(JSON.stringify({ detail: 'Account unreadable' }), { status: 500 });
+      }
+      if (url.includes('/api/charts/')) {
+        return new Response(JSON.stringify(makeChart(live ? undefined : 'mock-idx110', !live)), {
+          status: 200,
+        });
+      }
+      const snap = makeSnapshot(!live);
+      if (live) {
+        snap.safety.execution_mode = 'REAL_MARKET_PAPER';
+        snap.connection.process_heartbeat_status = 'ALIVE';
+        snap.connection.market_data_freshness = 'LIVE_FEED_FRESH';
+        snap.connection.session_open = true;
+        snap.connection.entry_enabled = true;
+      }
+      return new Response(JSON.stringify(snap), { status: 200 });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    window.history.replaceState(null, '', '/?source=mock');
+
+    render(<App />);
+    await screen.findByTestId('chart-ohlcv-readout');
+    fireEvent.click(screen.getByRole('button', { name: 'Real Market' }));
+    expect(screen.getByTestId('stale-warning-banner')).toHaveTextContent('previous source');
+    await waitFor(
+      () =>
+        expect(screen.getByTestId('stale-warning-banner')).toHaveTextContent('Account unreadable'),
+      { timeout: 5000 }
+    );
+
+    liveFails = false;
+    fireEvent.click(screen.getByTestId('refresh-button'));
+    await waitFor(() =>
+      expect(screen.getByTestId('process-heartbeat-badge')).toHaveTextContent('PROC: ALIVE')
+    );
+    expect(screen.queryByTestId('stale-warning-banner')).not.toBeInTheDocument();
+    expect(screen.getByTestId('session-gate-badge')).toHaveTextContent('SESSION: OPEN');
+
+    liveFails = true;
+    fireEvent.click(screen.getByTestId('refresh-button'));
+    await screen.findByTestId('stale-warning-banner', {}, { timeout: 5000 });
+    expect(screen.getByTestId('process-heartbeat-badge')).toHaveTextContent('PROC: STALE');
+    expect(screen.getByTestId('session-gate-badge')).toHaveTextContent('SESSION: UNKNOWN');
+    expect(screen.getByTestId('market-data-freshness-badge')).toHaveTextContent('DATA: UNAVAILABLE');
+  });
 });

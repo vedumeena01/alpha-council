@@ -263,7 +263,8 @@ export function SafetyBanner({
                 }`}
                 title="NSE market session gate and entry eligibility"
               >
-                {connection.session_open ? 'SESSION: OPEN' : 'SESSION: CLOSED'}
+                SESSION:{' '}
+                {connection.session_open == null ? 'UNKNOWN' : connection.session_open ? 'OPEN' : 'CLOSED'}
               </span>
             )}
 
