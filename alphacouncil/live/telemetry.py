@@ -66,7 +66,8 @@ def read_telemetry(path: Path, *, now: datetime | None = None, candle_limit: int
         raise ValueError("The live runtime has not recorded a process heartbeat")
     ledger = PaperLedger(config)
     heartbeat_age = (now - state.heartbeat_at).total_seconds()
-    alive = not state.stopped and 0 <= heartbeat_age < HEARTBEAT_TIMEOUT_SECONDS
+    # The bot may commit a newer heartbeat between taking `now` and reading the account.
+    alive = not state.stopped and -2 <= heartbeat_age < HEARTBEAT_TIMEOUT_SECONDS
     fresh_symbols = {
         symbol for symbol, quote in state.quotes.items()
         if -2 <= (now - quote.trade_at).total_seconds() < config.stale_after_seconds

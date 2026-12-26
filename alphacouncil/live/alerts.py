@@ -39,9 +39,17 @@ def _stale_since(
     return max(session.opens, start)
 
 
+def _history_missing(snapshot: dict, session: MarketSession, calendar: NseCalendar) -> bool:
+    previous = calendar.previous_session(session.day)
+    return (
+        previous is None or snapshot.get("history_as_of_session") != previous.isoformat()
+        or (snapshot.get("feed_error") or "").startswith("history:")
+    )
+
+
 def conditions(
     snapshot: dict | None, now: datetime, calendar: NseCalendar, *,
-    stale_since: datetime | None = None,
+    stale_since: datetime | None = None, history_since: datetime | None = None,
 ) -> list[Condition]:
     active = []
     days = (calendar.end - now.astimezone(IST).date()).days
@@ -67,10 +75,8 @@ def conditions(
         since = _stale_since(snapshot, session, stale_since)
         if since and now - since > FEED_GRACE:
             active.append(Condition("feed", "critical", "Market data is stale. Paper fills are paused."))
-        if now - session.opens >= HISTORY_GRACE:
-            previous = calendar.previous_session(session.day)
-            if (previous is None or snapshot.get("history_as_of_session") != previous.isoformat()
-                    or error.startswith("history:")):
+        if now - max(session.opens, history_since or session.opens) >= HISTORY_GRACE:
+            if _history_missing(snapshot, session, calendar):
                 active.append(Condition("history", "critical", "Completed session history is unavailable for entries."))
 
     risk = snapshot.get("risk", {})
@@ -128,6 +134,7 @@ class AlertWatcher:
         self.active: dict[str, tuple[Condition, datetime]] = {}
         self.trade_ids: set[int] | None = None
         self.stale_since: datetime | None = None
+        self.history_since: datetime | None = None
 
     def _send(self, now: datetime, event: str, condition: Condition) -> None:
         line = json.dumps({
@@ -145,10 +152,16 @@ class AlertWatcher:
 
     def poll(self, snapshot: dict | None, now: datetime) -> None:
         if snapshot is not None:
-            self.stale_since = _stale_since(snapshot, self.calendar.active(now), self.stale_since)
+            session = self.calendar.active(now)
+            self.stale_since = _stale_since(snapshot, session, self.stale_since)
+            # A bot started during market hours needs time to load history.
+            missing = session is not None and _history_missing(snapshot, session, self.calendar)
+            self.history_since = (self.history_since or now) if missing else None
             self._trades(snapshot, now)
 
-        current = conditions(snapshot, now, self.calendar, stale_since=self.stale_since)
+        current = conditions(
+            snapshot, now, self.calendar, stale_since=self.stale_since, history_since=self.history_since,
+        )
         for condition in current:
             prior = self.active.get(condition.key)
             if prior is None:

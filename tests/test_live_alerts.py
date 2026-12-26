@@ -268,3 +268,15 @@ def test_stopped_bot_does_not_clear_a_quiet_holding():
     assert [(e["event"], e["key"]) for e in events] == [("alert", "quiet:INFY"), ("alert", "heartbeat")]
     watcher.poll(HEALTHY, NOW)
     assert sorted(e["key"] for e in events if e["event"] == "recovery") == ["heartbeat", "quiet:INFY"]
+
+
+def test_history_load_after_a_midday_start_gets_its_grace_period():
+    events = []
+    watcher = alerts.AlertWatcher(CALENDAR, [lambda line: events.append(json.loads(line)["key"])])
+    noon = OPEN + timedelta(hours=3)
+    loading = dict(HEALTHY, history_as_of_session=None)
+    watcher.poll(loading, noon)
+    watcher.poll(loading, noon + timedelta(minutes=4))
+    assert not events
+    watcher.poll(loading, noon + timedelta(minutes=5))
+    assert events == ["history"]

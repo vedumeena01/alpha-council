@@ -5,26 +5,28 @@
 
 .DESCRIPTION
     Strictly paper-trading only (read-only FastAPI dashboard, no live broker
-    execution). Credentials for RealMarket mode (DHAN_CLIENT_ID and
-    DHAN_ACCESS_TOKEN) must be set in environment variables and are never
-    accepted on the command line.
+    execution). RealMarket mode reads DHAN_CLIENT_ID and DHAN_ACCESS_TOKEN from
+    the environment, or asks for them with the token hidden. They are never
+    saved or accepted on the command line. It checks the connection first, then
+    also starts the alert watcher. Dhan tokens last 24 hours, so start it again
+    with a new token each trading day. The paper account continues from -LiveDb.
 
 .EXAMPLE
     .\scripts\launch_paper_terminal.ps1 -Mode Replay
 
 .EXAMPLE
-    $env:DHAN_CLIENT_ID = "..."
-    $env:DHAN_ACCESS_TOKEN = "..."
-    .\scripts\launch_paper_terminal.ps1 -Mode RealMarket -LiveConfig .\paper.config.json
+    .\scripts\launch_paper_terminal.ps1 -Mode RealMarket
 #>
 [CmdletBinding()]
 param(
     [ValidateSet("RealMarket", "Replay", "DashboardOnly")]
     [string]$Mode = "Replay",
 
-    [string]$LiveConfig = "",
+    [string]$LiveConfig = "alpha.paper.local.json",
 
     [string]$LiveDb = "live_paper.sqlite3",
+
+    [string]$AlertLog = "alerts.jsonl",
 
     [string]$ReplayDb = "paper_replay.sqlite3",
 
@@ -49,6 +51,8 @@ Push-Location $RepoRoot
 
 $RuntimeProcess = $null
 $ApiProcess = $null
+$AlertProcess = $null
+$Prompted = $false
 
 try {
     $VenvPython = Join-Path $RepoRoot ".venv\Scripts\python.exe"
@@ -85,18 +89,31 @@ try {
     $SourceQuery = "auto"
     if ($Mode -eq "RealMarket") {
         $SourceQuery = "live"
-        if ([string]::IsNullOrWhiteSpace($LiveConfig)) {
-            throw "RealMarket mode requires -LiveConfig <path-to-json-config-without-secrets>."
-        }
         if (-not (Test-Path $LiveConfig)) {
             throw "Live config file not found: $LiveConfig"
         }
         if ([string]::IsNullOrWhiteSpace($env:DHAN_CLIENT_ID) -or [string]::IsNullOrWhiteSpace($env:DHAN_ACCESS_TOKEN)) {
-            throw "Set DHAN_CLIENT_ID and DHAN_ACCESS_TOKEN in your environment before launching RealMarket mode."
+            $Prompted = $true
+            $env:DHAN_CLIENT_ID = (Read-Host "Dhan client ID").Trim()
+            $Secure = Read-Host "Dhan access token (hidden)" -AsSecureString
+            $env:DHAN_ACCESS_TOKEN = (New-Object System.Net.NetworkCredential("", $Secure)).Password.Trim()
+        }
+        Write-Host "[Alpha Council V2] Checking Dhan data access..." -ForegroundColor Cyan
+        & $PythonExe -m alphacouncil.live check --config $LiveConfig
+        if ($LASTEXITCODE -ne 0) {
+            throw "Dhan data check failed. Confirm the token is less than 24 hours old and the Data API plan is active."
         }
         Write-Host "[Alpha Council V2] Starting Real Market Paper Runtime (read-only Dhan market data -> $LiveDb)..." -ForegroundColor Green
         $LiveArgs = @("-m", "alphacouncil.live", "run", "--config", $LiveConfig, "--db", $LiveDb)
         $RuntimeProcess = Start-Process -FilePath $PythonExe -ArgumentList $LiveArgs -WorkingDirectory $RepoRoot -NoNewWindow -PassThru
+        if ($Prompted) {
+            # Only the runtime needs the credentials.
+            Remove-Item Env:DHAN_CLIENT_ID, Env:DHAN_ACCESS_TOKEN -ErrorAction SilentlyContinue
+        }
+        $AlertArgs = @("-m", "alphacouncil.live", "alerts", "--config", $LiveConfig, "--db", $LiveDb, "--log", $AlertLog)
+        # Let the first heartbeat land so a normal start raises no alert.
+        Start-Sleep -Seconds 3
+        $AlertProcess = Start-Process -FilePath $PythonExe -ArgumentList $AlertArgs -WorkingDirectory $RepoRoot -NoNewWindow -PassThru
     } elseif ($Mode -eq "Replay") {
         $SourceQuery = "sqlite"
         Write-Host "[Alpha Council V2] Starting Synthetic Paper Replay Runtime ($ReplayDb, bars=$Bars, interval=${IntervalSeconds}s)..." -ForegroundColor Cyan
@@ -144,9 +161,18 @@ try {
     }
 
     while (-not $ApiProcess.HasExited) {
+        if ($Mode -eq "RealMarket" -and $RuntimeProcess.HasExited) {
+            throw "The paper bot stopped. Start this script again to resume the same account."
+        }
         Start-Sleep -Seconds 1
     }
 } finally {
+    if ($Prompted) {
+        Remove-Item Env:DHAN_CLIENT_ID, Env:DHAN_ACCESS_TOKEN -ErrorAction SilentlyContinue
+    }
+    if ($null -ne $AlertProcess -and (-not $AlertProcess.HasExited)) {
+        Stop-Process -Id $AlertProcess.Id -Force -ErrorAction SilentlyContinue
+    }
     if ($null -ne $ApiProcess -and (-not $ApiProcess.HasExited)) {
         Write-Host "[Alpha Council V2] Stopping Dashboard API..." -ForegroundColor Yellow
         Stop-Process -Id $ApiProcess.Id -Force -ErrorAction SilentlyContinue

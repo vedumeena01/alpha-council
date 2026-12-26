@@ -287,6 +287,15 @@ def test_daily_value_low_and_strategy_version_are_recorded(held):
         assert snapshot.portfolio.max_drawdown_pct == round((1 - today["low"] / 100_000) * 100, 2) > 0
 
 
+def test_heartbeat_committed_during_a_read_counts_as_alive(held):
+    store, bot = reopen(held)
+    with closing(store):
+        step(bot, NEXT, tick("INFY", 99, NEXT))
+        view = read_telemetry(held, now=NEXT - timedelta(milliseconds=50))
+        assert view["process_heartbeat_status"] == "ALIVE"
+        assert view["feed_status"] == "LIVE_FEED_FRESH"
+
+
 def test_account_created_before_daily_values_still_opens(held):
     with closing(LiveStore(held, account())) as store:
         with store.db:

@@ -226,6 +226,11 @@ STOCK_TO_SECTOR_LOOKUP: Dict[str, SectorName] = {
     "DIXON": SectorName.CONSUMER_DURABLES,
     "TITAN": SectorName.CONSUMER_DURABLES,
     "TRENT": SectorName.CONSUMER_SERVICES,
+    # Current NSE symbols for TATAMOTORS (now two companies), LTIM and IBREALEST.
+    "TMPV": SectorName.NIFTY_AUTO,
+    "TMCV": SectorName.NIFTY_AUTO,
+    "LTM": SectorName.NIFTY_IT,
+    "EMBDL": SectorName.NIFTY_REALTY,
     "ETERNAL": SectorName.CONSUMER_SERVICES,
 }
 
