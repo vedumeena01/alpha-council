@@ -4,9 +4,10 @@ import { formatInr, pnlColorClass } from '../utils/format';
 interface EquityCurveCardProps {
   points: EquityCurvePoint[];
   isMock: boolean;
+  wide?: boolean;
 }
 
-export function EquityCurveCard({ points, isMock }: EquityCurveCardProps) {
+export function EquityCurveCard({ points, isMock, wide = false }: EquityCurveCardProps) {
   if (!points.length) {
     return (
       <div className="rounded-xl border border-slate-800 bg-[#0d131f] p-4">
@@ -21,7 +22,7 @@ export function EquityCurveCard({ points, isMock }: EquityCurveCardProps) {
   }
 
   const isDaily = points.some((p) => p.trade_id.startsWith('DAY-'));
-  const width = 420;
+  const width = wide ? 1240 : 420;
   const height = 140;
   const padX = 10;
   const padY = 14;

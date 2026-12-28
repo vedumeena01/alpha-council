@@ -8,45 +8,11 @@ import pytest
 
 from alphacouncil.execution.broker_book import BrokerBlocked, BrokerBook
 from alphacouncil.execution.broker_drill import drill
-from alphacouncil.execution.dhan_orders import BrokerError, OrderStateUnknown, limit_request, reconcile
+from alphacouncil.execution.dhan_orders import BrokerError, OrderStateUnknown, limit_request
+from alphacouncil.execution.order_gate import GateLimits, LastPrice, OrderGate
+from alphacouncil.execution.simulated_dhan import SimulatedDhan
 
 START = datetime(2026, 12, 29, 5, tzinfo=timezone.utc)
-
-
-class FakeDhan:
-    """Keeps orders and shares the way Dhan documents them."""
-
-    def __init__(self):
-        self.book, self.sent, self.held, self.failure, self.delivers = [], 0, {}, None, True
-
-    def send(self, request):
-        self.sent += 1
-        failure, self.failure = self.failure, None
-        if isinstance(failure, BrokerError) and not isinstance(failure, OrderStateUnknown):
-            raise failure
-        if self.delivers:
-            self.book.append({
-                "orderId": str(len(self.book) + 1), "orderStatus": "PENDING", "filledQty": 0, "averageTradedPrice": 0.0,
-                **{name: request[name] for name in ("correlationId", "securityId", "transactionType", "quantity", "price")},
-            })
-        if failure:
-            raise failure
-        return self.book[-1]["orderId"]
-
-    def fill(self, index, filled, price, status):
-        row = self.book[index]
-        change = (filled - row["filledQty"]) * (1 if row["transactionType"] == "BUY" else -1)
-        self.held[int(row["securityId"])] = self.held.get(int(row["securityId"]), 0) + change
-        row.update(filledQty=filled, averageTradedPrice=price, orderStatus=status)
-
-    def cancel(self, order_id):
-        self.book[int(order_id) - 1]["orderStatus"] = "CANCELLED"
-
-    def orders(self):
-        return [dict(row) for row in self.book]
-
-    def reconcile(self, expected):
-        return reconcile(expected, [{"securityId": str(k), "totalQty": v} for k, v in self.held.items()], [])
 
 
 class Clock:
@@ -57,14 +23,20 @@ class Clock:
         return self.time
 
 
+def open_book(path, broker, clock):
+    """These tests are about the journal, so the gate always has a fresh price and a high limit."""
+    gate = OrderGate(GateLimits(max_order_value=1e6), lambda _: LastPrice(1500, clock()), lambda: False)
+    return BrokerBook(path, broker, gate, clock)
+
+
 def request(number=1, side="BUY", shares=10, security=1594):
     return limit_request(f"AC-20261229-{number}", side, security, "1", shares, 1500)
 
 
 @pytest.fixture
 def rig(tmp_path):
-    broker, clock = FakeDhan(), Clock()
-    with closing(BrokerBook(tmp_path / "orders.db", broker, clock)) as book:
+    broker, clock = SimulatedDhan(), Clock()
+    with closing(open_book(tmp_path / "orders.db", broker, clock)) as book:
         book.sync()
         yield broker, clock, book
 
@@ -105,15 +77,15 @@ def test_a_lost_answer_blocks_new_orders_until_the_book_explains_it(rig):
 
 
 def test_a_crash_between_saving_and_sending_never_sends_twice(tmp_path):
-    broker, clock, path = FakeDhan(), Clock(), tmp_path / "orders.db"
-    with closing(BrokerBook(path, broker, clock)) as book:
+    broker, clock, path = SimulatedDhan(), Clock(), tmp_path / "orders.db"
+    with closing(open_book(path, broker, clock)) as book:
         book.sync()
         broker.failure = KeyboardInterrupt()
         with pytest.raises(KeyboardInterrupt):
             book.place(request())
         with pytest.raises(sqlite3.OperationalError):
-            BrokerBook(path, broker, clock)  # A second sender is refused.
-    with closing(BrokerBook(path, broker, clock)) as book:
+            open_book(path, broker, clock)  # A second sender is refused.
+    with closing(open_book(path, broker, clock)) as book:
         assert book.order("AC-20261229-1").status == "SAVED"
         assert book.sync() == []
         assert book.place(request()).status == "OPEN" and broker.sent == 1
@@ -154,15 +126,15 @@ def test_an_older_answer_cannot_undo_a_fill(rig):
 
 
 def test_shares_from_before_are_ignored_but_a_later_difference_blocks(tmp_path):
-    broker, clock = FakeDhan(), Clock()
+    broker, clock = SimulatedDhan(), Clock()
     broker.held = {1333: 25, 1594: 3}  # The owner's own shares.
-    with closing(BrokerBook(tmp_path / "orders.db", broker, clock)) as book:
+    with closing(open_book(tmp_path / "orders.db", broker, clock)) as book:
         assert book.sync() == []
         book.place(request())
         broker.fill(0, 10, 1500, "TRADED")
         assert book.sync() == [] and book.shares() == {1594: 10}
     broker.held[1333] = 20
-    with closing(BrokerBook(tmp_path / "orders.db", broker, clock)) as book:
+    with closing(open_book(tmp_path / "orders.db", broker, clock)) as book:
         assert book.sync() == ["Security 1333: the engine has 25 shares, the broker 20"]
         with pytest.raises(BrokerBlocked):
             book.place(request(2))
@@ -181,7 +153,7 @@ def test_a_stale_view_an_unknown_engine_order_and_overnight_expiry(rig):
     assert book.sync() == [] and book.order("AC-20261229-1").status == "EXPIRED"
 
 
-class SandboxLike(FakeDhan):
+class SandboxLike(SimulatedDhan):
     def send(self, request):
         order_id = super().send(request)
         if request["price"] > 1500:
@@ -192,8 +164,8 @@ class SandboxLike(FakeDhan):
 def test_the_drill_passes_only_when_every_step_worked(tmp_path):
     good = drill(SandboxLike(), "1", tmp_path / "a.db", 1594, 1500, wait=lambda _: None, now=START)
     assert good["passed"] and len(good["steps"]) == 7 and not good["real_money"]
-    stuck = drill(FakeDhan(), "1", tmp_path / "b.db", 1594, 1500, wait=lambda _: None, now=START)
+    stuck = drill(SimulatedDhan(), "1", tmp_path / "b.db", 1594, 1500, wait=lambda _: None, now=START)
     assert not stuck["passed"] and stuck["steps"][-2]["detail"].startswith("Final status OPEN")
-    refusing = FakeDhan()
+    refusing = SimulatedDhan()
     refusing.failure = BrokerError("Dhan sandbox refused the request (HTTP 401)")
     assert not drill(refusing, "1", tmp_path / "c.db", 1594, 1500, wait=lambda _: None, now=START)["passed"]

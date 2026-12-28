@@ -1,0 +1,79 @@
+"""What the engine would ask of DhanHQ, for the dashboard. It reads local files only and sends nothing."""
+
+from contextlib import closing
+import json
+from pathlib import Path
+import sqlite3
+
+from alphacouncil.execution.dhan_orders import super_order_request
+from alphacouncil.execution.order_gate import DHAN_ORDERS_PER_DAY, DHAN_ORDERS_PER_SECOND, GateLimits
+from alphacouncil.live.config import LivePaperConfig
+from alphacouncil.live.ledger import LiveState, Order, OrderResult
+from alphacouncil.live.store import open_read_only
+
+_LATEST = 3
+_GATE = GateLimits(max_order_value=1)
+
+# Dhan's figures come from its public API documents, read on 28 December 2026.
+LIMITS = [
+    {"name": "Order requests in a second", "dhan": str(DHAN_ORDERS_PER_SECOND), "engine": str(_GATE.max_per_second)},
+    {"name": "Order requests in a day", "dhan": f"{DHAN_ORDERS_PER_DAY:,}", "engine": str(_GATE.max_per_day)},
+    {"name": "Data requests in a second", "dhan": "5", "engine": "4, plus 1 for the momentum account"},
+    {"name": "Life of an access token", "dhan": "24 hours", "engine": "Renewed after 12 hours, outside market hours"},
+]
+
+BUILT, WAITING, MISSING = "BUILT", "NEEDS_ACCESS", "NOT_BUILT"
+CONNECTIONS = [
+    {"name": "Daily candles and live prices", "state": WAITING,
+     "detail": "Built from Dhan's documents and tested on local copies of its messages. Needs a token and the Data API plan."},
+    {"name": "Super Order requests", "state": BUILT, "detail": "Prepared for every virtual order, as shown here. Never sent."},
+    {"name": "Order journal and order gate", "state": BUILT, "detail": "Saved before sending, never sent twice, checked for size, price and rate."},
+    {"name": "Test orders in Dhan's sandbox", "state": WAITING, "detail": "The drill is written. Needs a sandbox token."},
+    {"name": "Order updates over WebSocket", "state": MISSING, "detail": "The order book is read again after each step instead."},
+    {"name": "Fixed internet address", "state": MISSING, "detail": "Dhan needs a registered static IP for orders. This means a small server."},
+    {"name": "Real orders", "state": MISSING, "detail": "Left out on purpose. The program has no address for them."},
+]
+
+
+def _orders(path: Path) -> list[dict]:
+    if not path.is_file():
+        return []
+    with closing(open_read_only(path)) as db:
+        db.execute("BEGIN")  # Read the account and the journal at one moment.
+        config, state = db.execute("SELECT config, state FROM live_checkpoint WHERE id=1").fetchone()
+        rows = db.execute("SELECT payload FROM live_orders ORDER BY id DESC LIMIT ?", (_LATEST,)).fetchall()
+    ids = LivePaperConfig.model_validate_json(config).security_ids
+    waiting = LiveState.model_validate_json(state).orders.values()
+    finished = [OrderResult.model_validate_json(payload) for payload, in rows]
+    found = [("WAITING", order) for order in sorted(waiting, key=lambda order: -order.order_id)]
+    found += [(result.status, result.order) for result in finished]
+    newest: dict[str, tuple[str, Order]] = {}
+    for status, order in found:  # One request for each stock.
+        newest.setdefault(order.setup.symbol, (status, order))
+    return [{
+        "symbol": order.setup.symbol, "status": status, "placed_at": order.placed_at.isoformat(),
+        "body": super_order_request(order, ids[order.setup.symbol], "<client id>"),
+    } for status, order in newest.values()]
+
+
+def _drills(path: Path) -> dict | None:
+    try:
+        result = json.loads(path.read_text(encoding="utf-8"))
+        rows = [{key: row[key] for key in ("id", "group", "name", "ok", "detail")} for row in result["drills"]]
+        return {
+            "at": str(result["at"]), "seconds": float(result["seconds"]), "drills": rows,
+            "passed": sum(row["ok"] is True for row in rows), "total": len(rows),
+        }
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
+def read_dhan(db: Path, drills: Path) -> dict:
+    try:
+        orders, problem = _orders(db), None
+    except (sqlite3.Error, OSError, ValueError, KeyError, TypeError):
+        orders, problem = [], "The paper account could not be read"
+    return {
+        "endpoint": "POST /v2/super/orders", "sent": False, "orders": orders, "problem": problem,
+        "limits": LIMITS, "connections": CONNECTIONS, "drills": _drills(drills),
+    }

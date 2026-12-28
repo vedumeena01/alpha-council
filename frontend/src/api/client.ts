@@ -3,6 +3,7 @@ import type {
   SourceQueryMode,
   SymbolChartPayload,
 } from '../types/dashboard';
+import type { DhanView } from '../types/dhan';
 import type { MomentumAccount } from '../types/momentum';
 
 const API_BASE = (import.meta.env.VITE_API_BASE_URL as string | undefined) ?? '';
@@ -196,6 +197,10 @@ export function fetchDashboardSnapshot(
 
 export function fetchMomentum(signal?: AbortSignal): Promise<ApiResult<MomentumAccount>> {
   return fetchJsonWithRetry<MomentumAccount>('/api/momentum', { signal });
+}
+
+export function fetchDhan(signal?: AbortSignal): Promise<ApiResult<DhanView>> {
+  return fetchJsonWithRetry<DhanView>('/api/dhan', { signal });
 }
 
 export function fetchSymbolChart(

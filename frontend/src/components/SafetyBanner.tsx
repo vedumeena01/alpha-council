@@ -27,7 +27,8 @@ export type NavTab =
   | 'history'
   | 'risk'
   | 'logs'
-  | 'momentum';
+  | 'momentum'
+  | 'dhan';
 
 export type FreshnessLevel = 'FRESH' | 'AGING' | 'STALE';
 
@@ -56,6 +57,7 @@ const NAV_TABS: { id: NavTab; label: string }[] = [
   { id: 'history', label: 'Trade History' },
   { id: 'risk', label: 'Risk & Kill Switch' },
   { id: 'logs', label: 'Logs & Connection' },
+  { id: 'dhan', label: 'DhanHQ & Safety' },
   { id: 'momentum', label: 'Momentum Account' },
 ];
 
@@ -123,6 +125,9 @@ export function SafetyBanner({
   const isMock = safety.is_mock;
   const isRealMarketMode = !isMock && safety.execution_mode === 'REAL_MARKET_PAPER';
   const isRecorded = safety.execution_mode === 'RECORDED_MARKET_REPLAY';
+  // A recorded market has nothing to switch to, so the test sources stay out of the way.
+  const sourceModes: SourceQueryMode[] =
+    isRecorded && sourceMode === 'live' ? ['live'] : ['auto', 'live', 'sqlite', 'mock'];
   const isDisconnected = connection.connection_status === 'DISCONNECTED' || isStale;
   const isReplayCompleted = connection.is_replay_mode && connection.replay_completed;
 
@@ -369,7 +374,7 @@ export function SafetyBanner({
                   ALPHA COUNCIL <span className="text-cyan-400">V2</span>
                 </h1>
                 <span className="rounded bg-slate-800 px-1.5 py-0.5 font-mono text-[10px] uppercase tracking-wider text-slate-300">
-                  Paper Trading Engine
+                  Trading Engine • Virtual Orders
                 </span>
               </div>
               <p className="text-xs text-slate-400">
@@ -389,7 +394,7 @@ export function SafetyBanner({
                 <Database className="h-3.5 w-3.5" />
                 Source:
               </span>
-              {(['auto', 'live', 'sqlite', 'mock'] as SourceQueryMode[]).map((mode) => {
+              {sourceModes.map((mode) => {
                 const active = sourceMode === mode;
                 const label =
                   mode === 'auto'

@@ -6,6 +6,7 @@ import {
 } from './api/client';
 import { CandlestickPanel } from './components/CandlestickPanel';
 import { ConnectionAndLogsPanel } from './components/ConnectionAndLogsPanel';
+import { DhanPanel } from './components/DhanPanel';
 import { EnginePanel } from './components/EnginePanel';
 import { EquityCurveCard } from './components/EquityCurveCard';
 import { MomentumPanel } from './components/MomentumPanel';
@@ -36,6 +37,7 @@ const VALID_TABS: readonly NavTab[] = [
   'risk',
   'logs',
   'momentum',
+  'dhan',
 ];
 
 function initialSourceMode(): SourceQueryMode {
@@ -737,6 +739,7 @@ export function App() {
             <EquityCurveCard
               points={snapshot.portfolio.equity_curve}
               isMock={isMock}
+              wide
             />
             <TradeHistoryPanel
               trades={snapshot.trade_history}
@@ -745,6 +748,8 @@ export function App() {
             />
           </>
         )}
+
+        {activeTab === 'dhan' && <DhanPanel />}
 
         {activeTab === 'momentum' && <MomentumPanel />}
 

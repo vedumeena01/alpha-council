@@ -17,6 +17,7 @@ from time import sleep
 
 from alphacouncil.execution.broker_book import Broker, BrokerBook
 from alphacouncil.execution.dhan_orders import SANDBOX_URL, BrokerError, SandboxBroker, limit_request
+from alphacouncil.execution.order_gate import GateLimits, LastPrice, OrderGate
 from alphacouncil.live.calendar import IST
 from alphacouncil.live.config import LivePaperConfig
 
@@ -42,7 +43,9 @@ def drill(
             wait(2)
         return book.order(key).status
 
-    with closing(BrokerBook(journal, broker)) as book:
+    # The operator typed today's price, and each order is for one share.
+    gate = OrderGate(GateLimits(max_order_value=price * 1.05), lambda _: LastPrice(price, datetime.now(timezone.utc)), lambda: False)
+    with closing(BrokerBook(journal, broker, gate)) as book:
         try:
             before = book.sync()
             if step("Read orders, holdings and positions", not before, "; ".join(before) or "The sandbox account matches the journal"):
