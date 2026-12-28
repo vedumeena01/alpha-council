@@ -39,7 +39,8 @@ def backup(
 
 
 def _ist_day(timestamp: str) -> str:
-    return datetime.fromisoformat(timestamp).astimezone(IST).date().isoformat()
+    # Python 3.10 does not read the "Z" that Pydantic writes for UTC.
+    return datetime.fromisoformat(timestamp.replace("Z", "+00:00")).astimezone(IST).date().isoformat()
 
 
 def day_report(snapshot: dict, day: date) -> str:
