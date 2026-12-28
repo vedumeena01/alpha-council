@@ -21,6 +21,12 @@ def _fingerprint(config: LivePaperConfig) -> str:
     return sha256(json.dumps(account, sort_keys=True, allow_nan=False).encode()).hexdigest()
 
 
+def stop_file(path: Path) -> Path:
+    """The operator's stop sign. While this file exists, the engine takes no new entry."""
+    path = path.resolve()
+    return path.with_name(path.name + ".stop")
+
+
 def open_read_only(path: Path) -> sqlite3.Connection:
     return sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True, timeout=3)
 
@@ -28,6 +34,7 @@ def open_read_only(path: Path) -> sqlite3.Connection:
 class LiveStore:
     def __init__(self, path: Path, config: LivePaperConfig):
         path = path.resolve()
+        self._stop_file = stop_file(path)
         self._lock = sqlite3.connect(path.with_name(path.name + ".writer.sqlite3"), timeout=0)
         try:
             self._lock.execute("BEGIN EXCLUSIVE")
@@ -78,6 +85,15 @@ class LiveStore:
             ).fetchone()
             if schema != SCHEMA_VERSION or fingerprint != _fingerprint(config):
                 raise ValueError("Paper account schema/configuration mismatch")
+
+    def operator_stopped(self) -> bool:
+        try:
+            self._stop_file.stat()
+        except FileNotFoundError:
+            return False
+        except OSError:
+            pass  # A stop sign that cannot be checked counts as set.
+        return True
 
     def load(self) -> LiveState:
         row = self.db.execute("SELECT state FROM live_checkpoint WHERE id=1").fetchone()

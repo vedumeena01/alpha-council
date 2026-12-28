@@ -137,7 +137,7 @@ def read_telemetry(path: Path, *, now: datetime | None = None, candle_limit: int
         "current_session": state.session.isoformat() if state.session else None,
         "session_open": state.session_open and alive,
         "entry_enabled": (
-            fresh and state.history_ready and not state.session_halted
+            fresh and state.history_ready and not state.session_halted and not state.operator_stop
             and state.positions.keys() - state.paused.keys() <= fresh_symbols
         ),
         "strategy_version": state.strategy_version,
@@ -178,6 +178,7 @@ def read_telemetry(path: Path, *, now: datetime | None = None, candle_limit: int
             "intraday_hwm_inr": state.intraday_hwm,
             "monthly_hwm_inr": state.monthly_hwm,
             "action_taken": state.risk_action,
+            "is_operator_stopped": state.operator_stop,
         },
         "positions": {symbol: position.model_dump(mode="json") for symbol, position in state.positions.items()},
         "pending_orders": {symbol: order.model_dump(mode="json") for symbol, order in state.orders.items()},

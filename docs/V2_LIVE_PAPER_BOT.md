@@ -28,11 +28,29 @@ python -m alphacouncil.live telemetry --db live-paper.sqlite3
 python -m alphacouncil.live telemetry --db live-paper.sqlite3 --candles INFY
 ```
 
-On Windows, `.\scripts\launch_paper_terminal.ps1 -Mode RealMarket` does this in one step. It asks for the client ID and token without saving them, runs `check`, then starts the bot, alerts and dashboard. Dhan access tokens last 24 hours, so run it with a new token each trading day. Take security IDs from Dhan's public instrument list and match on the current NSE symbol, since companies are renamed. The symbols and capital of an account cannot change after its database is created.
+On Windows, `.\scripts\launch_paper_terminal.ps1 -Mode RealMarket` does this in one step. It asks for the client ID and token without saving them, runs `check` and `instruments`, then starts the supervisor and the dashboard. Dhan access tokens last 24 hours. The supervisor renews the token while the window stays open. After closing the window, start again with a new token. Take security IDs from Dhan's public instrument list and match on the current NSE symbol, since companies are renamed. The symbols and capital of an account cannot change after its database is created.
 
 `check` performs an authenticated historical data request and reports the latest completed candle's session. `--stream` also requires a current-session trade from the authenticated WebSocket during an enabled session. It reports venue and receipt timestamps. The diagnostic uses the same provider as the bot. It opens no account database and makes no order, funds, or position requests. Exit code 2 indicates failure or unavailable session data. To rotate an expired token, update the local secret and restart the process. No credentials were configured for this implementation's authenticated smoke test.
 
-`run` stays active across market boundaries and emits its heartbeat while waiting for the next session. A process supervisor can restart it after a host or process failure. Send Ctrl+C or SIGTERM for a graceful stop. Resume with the same account config and SQLite path. Keep the WAL and SHM sidecars alongside the live database while the process runs. Use SQLite's backup facility for an online backup. The separate `*.writer.sqlite3` file holds the account writer lock and can remain on disk after the OS releases the lock. Readers use `mode=ro` URI access.
+`run` stays active across market boundaries and emits its heartbeat while waiting for the next session. `supervise` restarts it after a failure, see [Unattended running](#unattended-running). Send Ctrl+C or SIGTERM for a graceful stop. Resume with the same account config and SQLite path. Keep the WAL and SHM sidecars alongside the live database while the process runs. Use SQLite's backup facility for an online backup. The separate `*.writer.sqlite3` file holds the account writer lock and can remain on disk after the OS releases the lock. Readers use `mode=ro` URI access.
+
+## Unattended running
+
+```bash
+python -m alphacouncil.live supervise --config alpha.paper.local.json --db live-paper.sqlite3 --log alerts.jsonl
+python -m alphacouncil.live halt --db live-paper.sqlite3
+python -m alphacouncil.live resume --db live-paper.sqlite3
+python -m alphacouncil.live instruments --config alpha.paper.local.json
+python -m alphacouncil.live readiness --config alpha.paper.local.json --db live-paper.sqlite3
+```
+
+- **Restart.** `supervise` runs the bot and the alerts as child processes. It restarts a bot that stops, or that writes no heartbeat for 90 seconds, and waits 5 seconds, then 10, 20, 40 and 80. After six failures in a row it stops and reports. It does not retry rejected settings. The children end when the supervisor ends.
+- **Token.** It asks Dhan for a renewed token at the start, then every 12 hours outside market hours, and restarts the bot with it. The token stays in memory. Dhan renews only a working token made in Dhan Web, so a computer that was off for a day needs a new one. Dhan does not say whether the old token keeps working, so do not use the same token in another program. Renewal has been tested with local responses only.
+- **Emergency stop.** `halt` creates `<db>.stop`. The bot then cancels waiting orders and takes no new entry until `resume`. Holdings keep their stops and targets. A stop file that cannot be checked counts as set. On Windows, use `scripts/stop_new_entries.cmd` and `scripts/allow_new_entries.cmd`.
+- **Backup and report.** Five minutes after the close it writes `paper_records/<db>-<date>.sqlite3` and a `.md` report beside it. Each backup is opened and checked before it is kept. The newest 30 backups stay. To restore, stop the bot and copy a backup to the account's path, without the old `-wal` and `-shm` files. All copies are on the same disk, so also copy the folder elsewhere.
+- **Sleep.** It asks Windows to stay awake. A closed lid, an update restart or a power cut still stops it.
+- **Stock list.** `instruments` compares every configured security ID with Dhan's public list and reports a renamed, missing or restricted stock. It needs no token.
+- **Readiness.** `readiness` lists what still separates the account from real money, with the evidence for each point. It always exits with 1, because real order sending does not exist.
 
 ## Recorded market replay
 
@@ -55,7 +73,11 @@ A replay database is marked for life. `run` refuses it, `replay` refuses a datab
 
 `python -m alphacouncil.execution.dhan_orders preview --db live-paper.sqlite3` prints a DhanHQ Super Order request for each waiting paper order and sends nothing. Prices are rounded to NSE price steps in the direction that lowers risk. The step comes from the price band, while the exchange resets each stock monthly, so check it against Dhan's instrument list.
 
-The `sandbox` command sends plain limit entries to `https://sandbox.dhan.co/v2` and compares holdings. It needs `DHAN_SANDBOX_CLIENT_ID` and `DHAN_SANDBOX_TOKEN` from Dhan Cloud. Dhan does not list Super Orders among its sandbox endpoints. This has been tested only with local responses. The file contains no production address.
+`execution/broker_book.py` follows each order from the first send to its last fill. It saves an order before sending it, so a crash or a lost answer cannot cause a second send. Only the broker's order book changes a status or a fill count. New orders are blocked while an answer is missing, a broker row cannot be true, the book is older than a minute, or the share counts differ. Shares held before the first order are recorded once and left alone. It handles limit entries and sales. It does not place or move broker-side stops yet.
+
+`python -m alphacouncil.execution.broker_drill --config alpha.paper.local.json --symbol INFY --price 1500` runs that path against Dhan's sandbox with two one-share orders and saves the result for `readiness`. On Windows, use `scripts/dhan_sandbox_drill.cmd`.
+
+The `sandbox` command sends plain limit entries to `https://sandbox.dhan.co/v2` through the same book. It needs `DHAN_SANDBOX_CLIENT_ID` and `DHAN_SANDBOX_TOKEN` from Dhan Cloud. Dhan does not list Super Orders among its sandbox endpoints. This has been tested only with local responses. The file contains no production address.
 
 ## Sessions, strategy and fills
 

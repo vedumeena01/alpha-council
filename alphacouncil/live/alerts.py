@@ -85,6 +85,8 @@ def conditions(
         active.append(Condition("halt", "critical", "New entries are halted for this session."))
     if risk.get("is_strategy_frozen"):
         active.append(Condition("freeze", "critical", "Strategy is frozen for the month."))
+    if risk.get("is_operator_stopped"):
+        active.append(Condition("operator_stop", "warning", "The operator stopped new entries. Exits still run."))
     held = snapshot.get("positions", {})
     paused = snapshot.get("paused_symbols", {})
     for symbol, reason in paused.items():
@@ -123,6 +125,26 @@ def _append(path: Path, line: str) -> None:
         print(line, file=output)
 
 
+def _line(now: datetime, event: str, condition: Condition) -> str:
+    line = json.dumps({
+        "timestamp": now.isoformat(), "event": event, "key": condition.key,
+        "severity": condition.severity, "message": condition.message,
+    })
+    token = os.getenv("ALPHACOUNCIL_TELEGRAM_BOT_TOKEN")
+    return line.replace(token, "[redacted]") if token else line
+
+
+def announce(log_path: Path, now: datetime, condition: Condition) -> None:
+    """Report one event at once, for a process that does not watch the account."""
+    line = _line(now, "alert", condition)
+    print(line, flush=True)
+    with suppress(OSError):
+        _append(log_path, line)
+    token, chat = os.getenv("ALPHACOUNCIL_TELEGRAM_BOT_TOKEN"), os.getenv("ALPHACOUNCIL_TELEGRAM_CHAT_ID")
+    if token and chat:
+        _telegram(token, chat, line)
+
+
 class AlertWatcher:
     def __init__(
         self, calendar: NseCalendar, sinks: list[Callable[[str], None]],
@@ -140,13 +162,7 @@ class AlertWatcher:
         self.started: datetime | None = None  # When this run of the bot was first seen.
 
     def _send(self, now: datetime, event: str, condition: Condition) -> None:
-        line = json.dumps({
-            "timestamp": now.isoformat(), "event": event, "key": condition.key,
-            "severity": condition.severity, "message": condition.message,
-        })
-        token = os.getenv("ALPHACOUNCIL_TELEGRAM_BOT_TOKEN")
-        if token:
-            line = line.replace(token, "[redacted]")
+        line = _line(now, event, condition)
         for sink in self.sinks:
             with suppress(Exception):
                 sink(line)

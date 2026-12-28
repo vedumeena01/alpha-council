@@ -13,6 +13,7 @@ from http.client import HTTPException
 import json
 import os
 from pathlib import Path
+import re
 import sqlite3
 from urllib.error import HTTPError, URLError
 from urllib.request import HTTPRedirectHandler, Request, build_opener
@@ -52,18 +53,25 @@ def correlation_id(order: Order) -> str:
     return f"AC-{order.placed_at.astimezone(IST):%Y%m%d}-{order.order_id}"
 
 
+def limit_request(
+    correlation: str, side: str, security_id: int, client_id: str, shares: int, price: float, tick: Decimal | None = None,
+) -> dict:
+    """A plain delivery limit order. The price is rounded so that a buy never pays more and a sale never takes less."""
+    if side not in ("BUY", "SELL") or shares < 1:
+        raise ValueError("An order needs a side and at least one share")
+    rounding = ROUND_FLOOR if side == "BUY" else ROUND_CEILING
+    return {
+        "dhanClientId": client_id, "correlationId": correlation, "transactionType": side,
+        "exchangeSegment": "NSE_EQ", "productType": "CNC", "orderType": "LIMIT", "validity": "DAY",
+        "securityId": str(security_id), "quantity": shares,
+        "price": _to_tick(price, tick or tick_size(price), rounding),
+    }
+
+
 def entry_request(order: Order, security_id: int, client_id: str) -> dict:
     """A plain limit order. Dhan's sandbox accepts this one but has no Super Orders."""
-    setup = order.setup
-    tick = tick_size(setup.limit_price)
-    if order.shares < 1:
-        raise ValueError(f"{setup.symbol} has no shares to order")
-    return {
-        "dhanClientId": client_id, "correlationId": correlation_id(order), "transactionType": "BUY",
-        "exchangeSegment": "NSE_EQ", "productType": "CNC", "orderType": "LIMIT", "validity": "DAY",
-        "securityId": str(security_id), "quantity": order.shares,
-        "price": _to_tick(setup.limit_price, tick, ROUND_FLOOR),
-    }
+    return limit_request(
+        correlation_id(order), "BUY", security_id, client_id, order.shares, order.setup.limit_price)
 
 
 def super_order_request(order: Order, security_id: int, client_id: str) -> dict:
@@ -107,6 +115,16 @@ class _RejectRedirects(HTTPRedirectHandler):
         return None
 
 
+def _error_code(error: HTTPError) -> str:
+    """Dhan's short error code. The free text beside it is not repeated."""
+    try:
+        with error:
+            code = json.loads(error.read(65_536)).get("errorCode")
+    except (AttributeError, OSError, HTTPException, ValueError, RecursionError):
+        return ""
+    return f", {code}" if isinstance(code, str) and re.fullmatch(r"[A-Z]{2}-?[0-9]{3,4}", code) else ""
+
+
 class SandboxBroker:
     """Dhan's test environment. It needs a sandbox token from Dhan Cloud, never a production one."""
 
@@ -125,10 +143,10 @@ class SandboxBroker:
             with self._http.open(request, timeout=10) as response:
                 raw = response.read(_MAX_RESPONSE + 1)
         except HTTPError as exc:
-            exc.close()
+            reason = f"HTTP {exc.code}{_error_code(exc)}"
             if exc.code >= 500 and method != "GET":
-                raise OrderStateUnknown(f"Dhan sandbox failed (HTTP {exc.code})") from None
-            raise BrokerError(f"Dhan sandbox refused the request (HTTP {exc.code})") from None
+                raise OrderStateUnknown(f"Dhan sandbox failed ({reason})") from None
+            raise BrokerError(f"Dhan sandbox refused the request ({reason})") from None
         except (URLError, OSError, HTTPException):
             raise (BrokerError if method == "GET" else OrderStateUnknown)("Dhan sandbox did not answer") from None
         try:
@@ -147,15 +165,18 @@ class SandboxBroker:
     def orders(self) -> list[dict]:
         return self._rows("/orders")
 
-    def place(self, request: dict) -> dict:
-        """Send an order once. A repeat of the same paper order returns the one already in the book."""
-        for row in self.orders():
-            if row.get("correlationId") == request["correlationId"]:
-                return {"orderId": row.get("orderId"), "orderStatus": row.get("orderStatus"), "alreadySent": True}
+    def send(self, request: dict) -> str:
+        """Send an order and return Dhan's order id. Use BrokerBook, which never sends the same order twice."""
         answer = self._call("POST", "/orders", request)
         if not isinstance(answer, dict) or not answer.get("orderId"):
             raise OrderStateUnknown("Dhan sandbox returned no order id")
-        return {"orderId": answer["orderId"], "orderStatus": answer.get("orderStatus"), "alreadySent": False}
+        return str(answer["orderId"])
+
+    def cancel(self, order_id: str) -> None:
+        """Ask for a cancellation. The order may still fill first, so only the order book shows the result."""
+        if not re.fullmatch(r"[A-Za-z0-9_-]{1,40}", order_id):
+            raise BrokerError("The order id has an unexpected format")
+        self._call("DELETE", f"/orders/{order_id}")
 
     def reconcile(self, expected: Mapping[int, int]) -> list[dict]:
         return reconcile(expected, self._rows("/holdings"), self._rows("/positions"))
@@ -182,11 +203,16 @@ def main() -> int:
             }, indent=2))
             return 0
         broker = SandboxBroker(os.getenv("DHAN_SANDBOX_CLIENT_ID", ""), os.getenv("DHAN_SANDBOX_TOKEN", ""))
-        placed = {s: broker.place(entry_request(o, ids[s], broker.client_id)) for s, o in state.orders.items()}
-        print(json.dumps({
-            "environment": SANDBOX_URL, "orders": placed,
-            "differences": broker.reconcile({ids[s]: p.shares for s, p in state.positions.items()}),
-        }, indent=2))
+        # Imported here because the order book uses this module's requests and errors.
+        from alphacouncil.execution.broker_book import BrokerBook
+        with closing(BrokerBook(args.db.with_name(args.db.name + ".sandbox"), broker)) as book:
+            book.sync()
+            for symbol, order in state.orders.items():
+                book.place(entry_request(order, ids[symbol], broker.client_id))
+            book.sync()
+            print(json.dumps({
+                "environment": SANDBOX_URL, "orders": [order.public() for order in book.orders()], "problems": book.problems(),
+            }, indent=2))
         return 0
     except BrokerError as exc:
         parser.exit(2, f"{exc}\n")

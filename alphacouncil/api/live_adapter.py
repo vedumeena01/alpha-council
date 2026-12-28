@@ -560,6 +560,9 @@ class LiveTelemetryAdapter:
         ks_action = str(tel_risk.get("action_taken") or "NONE")
         if ks_action == "NONE":
             ks_action = "NOMINAL: Drawdown within 2.0% intraday / 6.0% monthly bounds."
+        if tel_risk["is_operator_stopped"]:
+            ks_label = "OPERATOR_STOPPED"
+            ks_action = "The operator stopped new entries. Holdings keep their stops and targets."
 
         kill_switch = KillSwitchStatus(
             status_label=ks_label,
@@ -847,7 +850,7 @@ class LiveTelemetryAdapter:
                 )
             )
 
-        if kill_switch.is_strategy_frozen or kill_switch.is_session_halted:
+        if kill_switch.status_label != "NOMINAL":
             events.append(
                 BotActivityLogItem(
                     id=f"LIVE-KS-{kill_switch.status_label}",

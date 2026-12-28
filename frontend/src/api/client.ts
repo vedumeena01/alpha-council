@@ -3,6 +3,7 @@ import type {
   SourceQueryMode,
   SymbolChartPayload,
 } from '../types/dashboard';
+import type { MomentumAccount } from '../types/momentum';
 
 const API_BASE = (import.meta.env.VITE_API_BASE_URL as string | undefined) ?? '';
 const DEFAULT_TIMEOUT_MS = 8000;
@@ -191,6 +192,10 @@ export function fetchDashboardSnapshot(
     `/api/dashboard?source=${encodeURIComponent(source)}`,
     { signal }
   );
+}
+
+export function fetchMomentum(signal?: AbortSignal): Promise<ApiResult<MomentumAccount>> {
+  return fetchJsonWithRetry<MomentumAccount>('/api/momentum', { signal });
 }
 
 export function fetchSymbolChart(

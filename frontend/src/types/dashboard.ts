@@ -346,7 +346,7 @@ export interface RiskAuditLogEntry {
 }
 
 export interface KillSwitchStatus {
-  status_label: 'NOMINAL' | 'SESSION_HALTED' | 'STRATEGY_FROZEN';
+  status_label: 'NOMINAL' | 'SESSION_HALTED' | 'STRATEGY_FROZEN' | 'OPERATOR_STOPPED';
   is_session_halted: boolean;
   is_strategy_frozen: boolean;
   intraday_hwm: number;

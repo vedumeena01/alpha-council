@@ -26,7 +26,8 @@ export type NavTab =
   | 'positions'
   | 'history'
   | 'risk'
-  | 'logs';
+  | 'logs'
+  | 'momentum';
 
 export type FreshnessLevel = 'FRESH' | 'AGING' | 'STALE';
 
@@ -55,6 +56,7 @@ const NAV_TABS: { id: NavTab; label: string }[] = [
   { id: 'history', label: 'Trade History' },
   { id: 'risk', label: 'Risk & Kill Switch' },
   { id: 'logs', label: 'Logs & Connection' },
+  { id: 'momentum', label: 'Momentum Account' },
 ];
 
 function formatMarketDataTag(freshness: MarketDataFreshness, feedStatus?: string | null): string {

@@ -96,6 +96,7 @@ class LiveState(BaseModel):
     session_halted: bool = False
     monthly_frozen: bool = False
     risk_action: str = "NONE"
+    operator_stop: bool = False  # Set while the operator's stop file exists.
     orders: dict[str, Order] = Field(default_factory=dict)
     positions: dict[str, Position] = Field(default_factory=dict)
     quotes: dict[str, Quote] = Field(default_factory=dict)

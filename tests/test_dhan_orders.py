@@ -1,15 +1,16 @@
 """Dhan order requests built from paper orders, and the sandbox-only client."""
 
 from datetime import datetime, timezone
+import io
 import json
 from pathlib import Path
-from urllib.error import URLError
+from urllib.error import HTTPError, URLError
 
 import pytest
 
 from alphacouncil.execution import dhan_orders
 from alphacouncil.execution.dhan_orders import (
-    BrokerError, OrderStateUnknown, SandboxBroker, entry_request, reconcile, super_order_request, tick_size,
+    BrokerError, OrderStateUnknown, SandboxBroker, entry_request, limit_request, reconcile, super_order_request, tick_size,
 )
 from alphacouncil.execution.paper_trader import PendingLimitOrder
 from alphacouncil.live.ledger import Order
@@ -88,20 +89,31 @@ def stub(monkeypatch, *replies):
     return broker, sent
 
 
-def test_sandbox_sends_an_order_once(monkeypatch):
-    request = entry_request(order(), 2885, "1")
-    book = [{"correlationId": request["correlationId"], "orderId": "9", "orderStatus": "PENDING"}]
-    broker, sent = stub(monkeypatch, [], {"orderId": "9", "orderStatus": "TRANSIT"}, book)
-    assert broker.place(request) == {"orderId": "9", "orderStatus": "TRANSIT", "alreadySent": False}
-    assert broker.place(request) == {"orderId": "9", "orderStatus": "PENDING", "alreadySent": True}
-    assert [r.get_method() for r in sent] == ["GET", "POST", "GET"]
-    assert all(r.full_url.startswith("https://sandbox.dhan.co/v2/") for r in sent)
+def test_sandbox_send_and_cancel_use_the_documented_addresses(monkeypatch):
+    broker, sent = stub(monkeypatch, {"orderId": "9", "orderStatus": "TRANSIT"}, {"orderId": "9", "orderStatus": "CANCELLED"})
+    assert broker.send(entry_request(order(), 2885, "1")) == "9"
+    broker.cancel("9")
+    assert [(r.get_method(), r.full_url) for r in sent] == [
+        ("POST", "https://sandbox.dhan.co/v2/orders"), ("DELETE", "https://sandbox.dhan.co/v2/orders/9"),
+    ]
+    with pytest.raises(BrokerError):
+        broker.cancel("../positions")
 
 
 def test_a_lost_answer_is_not_treated_as_a_refusal(monkeypatch):
-    broker, _ = stub(monkeypatch, [], URLError("timeout"))
-    with pytest.raises(OrderStateUnknown):
-        broker.place(entry_request(order(), 2885, "1"))
+    refusal = HTTPError("u", 400, "", {}, io.BytesIO(b'{"errorCode": "DH-905", "errorMessage": "private text"}'))
+    broker, _ = stub(monkeypatch, URLError("timeout"), HTTPError("u", 502, "", {}, io.BytesIO(b"")), refusal)
+    for _ in range(2):
+        with pytest.raises(OrderStateUnknown):
+            broker.send(entry_request(order(), 2885, "1"))
+    with pytest.raises(BrokerError, match=r"HTTP 400, DH-905\)$") as caught:
+        broker.send(entry_request(order(), 2885, "1"))
+    assert not isinstance(caught.value, OrderStateUnknown)
+
+
+def test_a_sale_never_takes_less_than_its_limit():
+    assert limit_request("x", "SELL", 1, "1", 1, 1345.03)["price"] == 1345.1
+    assert limit_request("x", "BUY", 1, "1", 1, 1345.03)["price"] == 1345.0
 
 
 def test_no_production_order_address_exists_in_the_package():

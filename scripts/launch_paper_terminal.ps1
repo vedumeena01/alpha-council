@@ -7,9 +7,14 @@
     Strictly paper-trading only (read-only FastAPI dashboard, no live broker
     execution). RealMarket mode reads DHAN_CLIENT_ID and DHAN_ACCESS_TOKEN from
     the environment, or asks for them with the token hidden. They are never
-    saved or accepted on the command line. It checks the connection first, then
-    also starts the alert watcher. Dhan tokens last 24 hours, so start it again
-    with a new token each trading day. The paper account continues from -LiveDb.
+    saved or accepted on the command line. It checks the connection and the stock
+    list first. Then a supervisor runs the bot and its alerts, restarts them after
+    a crash, renews the token while the window stays open, and saves a backup and
+    a report in paper_records after each session. After closing the window, start
+    again with a new token. The paper account continues from -LiveDb.
+
+    RealMarket mode also runs a second, separate virtual account in -MomentumDb.
+    It follows one monthly momentum rule and shares no money with the main account.
 
     Recorded mode runs the same engine on recorded NSE prices with a simulated
     clock, so it works when the market is closed and needs no credentials. Every
@@ -35,6 +40,8 @@ param(
     [string]$LiveConfig = "alpha.paper.local.json",
 
     [string]$LiveDb = "live_paper.sqlite3",
+
+    [string]$MomentumDb = "momentum_paper.sqlite3",
 
     [string]$RecordedConfig = "config/recorded-demo.json",
 
@@ -75,7 +82,6 @@ Push-Location $RepoRoot
 
 $RuntimeProcess = $null
 $ApiProcess = $null
-$AlertProcess = $null
 $Prompted = $false
 $SavedId = $env:DHAN_CLIENT_ID
 $SavedToken = $env:DHAN_ACCESS_TOKEN
@@ -129,6 +135,12 @@ try {
         if ($LASTEXITCODE -ne 0) {
             throw "Dhan data check failed. Confirm the token is less than 24 hours old and the Data API plan is active."
         }
+        & $PythonExe -m alphacouncil.live instruments --config $LiveConfig | Out-Host
+        if ($LASTEXITCODE -eq 2) {
+            throw "A stock no longer matches Dhan's list. Correct its security ID in $LiveConfig before trading."
+        } elseif ($LASTEXITCODE -ne 0) {
+            Write-Warning "Dhan's stock list could not be checked today. The bot starts with the saved security IDs."
+        }
         if ($Mode -eq "Record") {
             New-Item -ItemType Directory -Force "recorded_runs" | Out-Null
             $Recording = "recorded_runs/dhan_{0}.recording.json" -f (Get-Date -Format "yyyyMMdd_HHmmss")
@@ -141,14 +153,10 @@ try {
             return
         }
         Write-Host "[Alpha Council V2] Starting Real Market Paper Runtime (read-only Dhan market data -> $LiveDb)..." -ForegroundColor Green
-        $LiveArgs = @("-m", "alphacouncil.live", "run", "--config", $LiveConfig, "--db", $LiveDb)
+        $LiveArgs = @("-m", "alphacouncil.live", "supervise", "--config", $LiveConfig, "--db", $LiveDb, "--log", $AlertLog, "--momentum-db", $MomentumDb)
         $RuntimeProcess = Start-Python $LiveArgs
         # Only the runtime needs the credentials. Values that were already set come back on exit.
         Remove-Item Env:DHAN_CLIENT_ID, Env:DHAN_ACCESS_TOKEN -ErrorAction SilentlyContinue
-        $AlertArgs = @("-m", "alphacouncil.live", "alerts", "--config", $LiveConfig, "--db", $LiveDb, "--log", $AlertLog)
-        # Let the first heartbeat land so a normal start raises no alert.
-        Start-Sleep -Seconds 3
-        $AlertProcess = Start-Python $AlertArgs
     } elseif ($Mode -eq "Recorded") {
         $SourceQuery = "live"
         New-Item -ItemType Directory -Force "recorded_runs" | Out-Null
@@ -170,6 +178,7 @@ try {
         "-m", "alphacouncil.api",
         "--db", $ReplayDb,
         "--live-db", $LiveDb,
+        "--momentum-db", $MomentumDb,
         "--bars", "$Bars",
         "--host", $ApiHost,
         "--port", "$Port"
@@ -204,7 +213,16 @@ try {
         Write-Warning "Dashboard API started but /api/health did not respond within timeout ($BaseUrl)."
     }
 
-    while (-not $ApiProcess.HasExited) {
+    while ($true) {
+        if ($ApiProcess.HasExited) {
+            if ($Mode -ne "RealMarket") {
+                throw "The dashboard stopped, so everything was stopped. Start this script again to resume the same account."
+            }
+            # The screen must never take the bot down with it.
+            Write-Warning "The dashboard stopped and starts again. The bot kept running."
+            Start-Sleep -Seconds 5
+            $ApiProcess = Start-Python $ApiArgs
+        }
         if ($Mode -eq "RealMarket" -and $RuntimeProcess.HasExited) {
             throw "The paper bot stopped. Start this script again to resume the same account."
         }
@@ -212,22 +230,14 @@ try {
             Write-Host "[Alpha Council V2] The recorded market has ended. The dashboard keeps showing its result." -ForegroundColor Green
             $RuntimeProcess = $null
         }
-        if ($null -ne $AlertProcess -and $AlertProcess.HasExited) {
-            Write-Warning "Alerts stopped. The bot is still running. Start this script again to restore them."
-            $AlertProcess = $null
-        }
         Start-Sleep -Seconds 1
     }
-    throw "The dashboard stopped, so everything was stopped. Start this script again to resume the same account."
 } finally {
     if ($Prompted) {
         Remove-Item Env:DHAN_CLIENT_ID, Env:DHAN_ACCESS_TOKEN -ErrorAction SilentlyContinue
     } else {
         $env:DHAN_CLIENT_ID = $SavedId
         $env:DHAN_ACCESS_TOKEN = $SavedToken
-    }
-    if ($null -ne $AlertProcess -and (-not $AlertProcess.HasExited)) {
-        Stop-Process -Id $AlertProcess.Id -Force -ErrorAction SilentlyContinue
     }
     if ($null -ne $ApiProcess -and (-not $ApiProcess.HasExited)) {
         Write-Host "[Alpha Council V2] Stopping Dashboard API..." -ForegroundColor Yellow

@@ -1,24 +1,32 @@
-"""Start the real-market paper bot, record and replay market days, check Dhan access, or read telemetry."""
+"""Run the real-market paper bot, stop its entries, record and replay market days, or read telemetry."""
 
 import argparse
 from contextlib import closing
 from datetime import timedelta
 import json
+import os
 from pathlib import Path
 import signal
 import sqlite3
-from threading import Event
+import sys
+from threading import Event, Thread
 
 from alphacouncil.data.dhan import DhanMarketDataProvider
 from alphacouncil.data.provider import MarketDataAccessError, MarketDataError, MarketDataProvider, StaleMarketData
 from alphacouncil.live.alerts import watch
 from alphacouncil.live.calendar import IST, NseCalendar
 from alphacouncil.live.config import LivePaperConfig
+from alphacouncil.live.instruments import InstrumentListError, fetch_and_check
 from alphacouncil.live.ledger import PaperLedger
+from alphacouncil.live.readiness import assess, describe, load_drill
 from alphacouncil.live.replay import Replay, ReplayError, load_market, record
 from alphacouncil.live.runtime import LivePaperRuntime, RecordedAccountError, utc_now
-from alphacouncil.live.store import LiveStore
+from alphacouncil.live.store import LiveStore, stop_file
+from alphacouncil.live.supervisor import CONFIG_ERROR, Supervisor, SupervisorStopped
 from alphacouncil.live.telemetry import read_candles, read_telemetry
+from alphacouncil.momentum.account import Account, Store
+from alphacouncil.momentum.runner import REQUESTS_PER_SECOND, Runner
+from alphacouncil.momentum.view import read_momentum
 
 
 def diagnose(
@@ -60,6 +68,18 @@ def store_equity(state, config: LivePaperConfig) -> float:
     return PaperLedger(config).valuation(state)[0]
 
 
+def stop_on_eof(stop: Event) -> None:
+    """Stop when the parent process ends, because the pipe to it closes."""
+    def wait() -> None:
+        try:
+            while os.read(sys.stdin.fileno(), 1024):
+                pass
+        except (OSError, ValueError):
+            pass
+        stop.set()
+    Thread(target=wait, daemon=True).start()
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
@@ -67,16 +87,33 @@ def main() -> int:
     check = commands.add_parser("check")
     telemetry = commands.add_parser("telemetry")
     alerts = commands.add_parser("alerts")
+    keeper = commands.add_parser("supervise", help="Run the bot and its alerts, and restart, renew, back up and report")
+    halt = commands.add_parser("halt", help="Cancel waiting orders and take no new entry until `resume`")
+    resume = commands.add_parser("resume", help="Allow new entries again after `halt`")
+    instruments = commands.add_parser("instruments", help="Compare the config with Dhan's public stock list")
+    readiness = commands.add_parser("readiness", help="Show what still separates this account from real money")
     recorder = commands.add_parser("record", help="Save completed Dhan market days to a file")
     player = commands.add_parser("replay", help="Run the engine on recorded prices with a simulated clock")
-    for command in (run, check, alerts, recorder, player):
+    momentum = commands.add_parser("momentum", help="Run the separate virtual account with the monthly momentum rule")
+    picture = commands.add_parser("momentum-status", help="Read the momentum account")
+    correction = commands.add_parser("momentum-correct", help="Record a bonus, split or dividend that prices do not show")
+    for command in (run, check, alerts, keeper, momentum, instruments, readiness, recorder, player):
         command.add_argument("--config", type=Path, required=True, help="Local JSON with no credentials")
-    for command in (run, telemetry, alerts, player):
+    for command in (run, telemetry, alerts, keeper, halt, resume, readiness, player, momentum, picture, correction):
         command.add_argument("--db", type=Path, required=True)
+    for command in (run, alerts, keeper, momentum):
+        command.add_argument("--stop-on-eof", action="store_true", help=argparse.SUPPRESS)
+    for command in (alerts, keeper):
+        command.add_argument("--log", type=Path, required=True, help="Append alerts to this JSON Lines file")
+    keeper.add_argument("--momentum-db", type=Path, help="Also run the momentum account in this database")
+    momentum.add_argument("--main-db", type=Path, help="Obey the stop sign of this account too")
+    correction.add_argument("--symbol", required=True)
+    correction.add_argument("--shares", type=int, required=True, help="Shares held after the correction")
+    correction.add_argument("--cash", type=float, default=0.0, help="Rupees to add, such as a dividend")
+    correction.add_argument("--note", required=True)
     check.add_argument("--symbol")
     check.add_argument("--stream", action="store_true", help="Also verify a fresh trade during NSE hours")
     telemetry.add_argument("--candles", metavar="SYMBOL", help="Return stored daily candles for one symbol")
-    alerts.add_argument("--log", type=Path, required=True, help="Append alerts to this JSON Lines file")
     recorder.add_argument("--out", type=Path, required=True)
     recorder.add_argument("--sessions", type=int, default=20, choices=range(1, 41), metavar="1-40")
     recorder.add_argument("--minutes", type=int, default=5, choices=(1, 5, 15, 25, 60))
@@ -86,18 +123,71 @@ def main() -> int:
     args = parser.parse_args()
     if args.command == "replay" and not (args.sessions > 0 and 0 <= args.seconds <= 30):
         parser.error("Use at least one session and 0 to 30 seconds per session")
+    if args.command == "momentum-correct" and not (args.shares > 0 and abs(args.cash) < 1e9):
+        parser.error("Use at least one share and an ordinary amount of cash")
 
     try:
         if args.command == "telemetry":
             payload = read_candles(args.db, args.candles) if args.candles else read_telemetry(args.db)
             print(json.dumps(payload, allow_nan=False))
             return 0
+        if args.command == "momentum-status":
+            print(json.dumps(read_momentum(args.db), allow_nan=False))
+            return 0
+        if args.command == "momentum-correct":
+            if not args.db.is_file():
+                parser.exit(CONFIG_ERROR, "No momentum account exists at this path.\n")
+            try:
+                with closing(Store(args.db)) as store:
+                    account = Account(store.load())
+                    account.correct(args.symbol, args.shares, args.cash, args.note)
+                    store.commit(account)
+            except ValueError as exc:  # Also raised while the bot holds the account.
+                parser.exit(CONFIG_ERROR, f"{exc}\n")
+            print("The correction is saved.")
+            return 0
+        if args.command in ("halt", "resume"):
+            if not args.db.is_file():
+                parser.exit(CONFIG_ERROR, "No paper account exists at this path.\n")
+            if args.command == "halt":
+                stop_file(args.db).touch()
+                print("New entries are stopped. A running bot cancels waiting orders within seconds. Exits still run.")
+            else:
+                stop_file(args.db).unlink(missing_ok=True)
+                print("New entries are allowed again.")
+            return 0
         config = LivePaperConfig.load(args.config)
         calendar = config.calendar.build() if config.calendar else NseCalendar()
+        if args.command == "instruments":
+            result = fetch_and_check(config.security_ids)
+            print(json.dumps(result))
+            return CONFIG_ERROR if result["problems"] else 0
+        if args.command == "readiness":
+            records = args.db.resolve().parent / "paper_records"
+            snapshot = read_telemetry(args.db) if args.db.is_file() else None
+            result = describe(assess(snapshot, records, load_drill(records / "broker_drill.json"), calendar, utc_now()))
+            print(json.dumps(result, indent=2))
+            return 1  # Nothing is ready for real money until real order sending exists.
         stop = Event()
-        if args.command in ("run", "alerts", "replay"):
+        if args.command in ("run", "alerts", "supervise", "replay", "momentum"):
             signal.signal(signal.SIGINT, lambda *_: stop.set())
             signal.signal(signal.SIGTERM, lambda *_: stop.set())
+        if getattr(args, "stop_on_eof", False):
+            stop_on_eof(stop)
+        if args.command == "supervise":
+            client_id, token = os.getenv("DHAN_CLIENT_ID", ""), os.getenv("DHAN_ACCESS_TOKEN", "")
+            DhanMarketDataProvider(config.security_ids, client_id=client_id, access_token=token)  # Refuses blank values.
+            Supervisor(args.config, args.db, args.log, calendar, client_id, token, momentum_db=args.momentum_db).run(stop)
+            return 0
+        if args.command == "momentum":
+            DhanMarketDataProvider(config.security_ids)  # Refuses blank credentials.
+            with closing(Store(args.db)) as store:
+                Runner(
+                    store, calendar,
+                    lambda ids: DhanMarketDataProvider(ids, history_requests_per_second=REQUESTS_PER_SECOND),
+                    main_stop=args.main_db, records=args.db.resolve().parent / "paper_records",
+                ).run(stop)
+            return 0
         if args.command == "alerts":
             watch(args.db, calendar, args.log, stop)
             return 0
@@ -124,13 +214,17 @@ def main() -> int:
             runtime.run(provider, stop)
             runtime.cycle(utc_now(), stopping=True)
         return 0
-    except (ReplayError, RecordedAccountError) as exc:
-        parser.exit(2, f"{exc}\n")
+    except (ReplayError, RecordedAccountError, SupervisorStopped) as exc:
+        parser.exit(CONFIG_ERROR, f"{exc}\n")
     except MarketDataError as exc:
-        parser.exit(2, f"Dhan data check failed: {exc}\n")
+        parser.exit(CONFIG_ERROR, f"Dhan data check failed: {exc}\n")
+    except InstrumentListError as exc:
+        parser.exit(3, f"{exc}\n")
+    except sqlite3.OperationalError:  # A busy or full disk can recover, so the supervisor may try again.
+        parser.exit(1, "The paper account database is not usable right now.\n")
     except (OSError, ValueError, sqlite3.Error):
         # Configuration validation may echo rejected input, including misplaced credentials.
-        parser.exit(2, "Unable to open or validate the local paper configuration or database.\n")
+        parser.exit(CONFIG_ERROR, "Unable to open or validate the local paper configuration or database.\n")
 
 
 if __name__ == "__main__":
