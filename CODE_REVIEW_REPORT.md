@@ -1,5 +1,5 @@
-# 🏛️ AlphaCouncil: AI-Generated Self-Review & Verification Notes
-**Document Type:** AI-Generated Internal Audit & Code Verification (Not an External Human Review)  
+# 🏛️ AlphaCouncil: Self-Review & Verification Notes
+**Document Type:** Internal Audit & Code Verification (Not an External Review)  
 **Date:** November 18, 2026  
 **Subject:** Internal Implementation Walkthrough of `alpha-council` (`alphacouncil/**/*.py` & `tests/`)  
 **Status:** **Internal Research Notes & Automated Consistency Check**
