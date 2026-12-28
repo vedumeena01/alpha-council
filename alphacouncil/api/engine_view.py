@@ -5,6 +5,7 @@ from collections import Counter
 from alphacouncil.api.schemas import (
     ActivePositionItem, EngineDecision, EngineResponse, EngineStage, PendingOrderItem, RecordingStatus, TradeHistoryItem,
 )
+from alphacouncil.execution.entry_rules import MIN_ENTRY_SCORE, SECTOR_SUPPORT_BONUS
 
 REASONS = {
     "ORDER_PLACED": "The zone scored enough and passed every risk check. A paper limit order was placed.",
@@ -19,9 +20,11 @@ _ORDER = list(REASONS)
 
 
 def _plan(price: float, item: ActivePositionItem | PendingOrderItem, stop: float) -> str:
+    # A zone below the minimum was taken only because its sector is rising.
+    bonus = f" plus {SECTOR_SUPPORT_BONUS:.0f} for a rising sector" if item.trade_score < MIN_ENTRY_SCORE else ""
     return (
-        f"{item.shares} shares at ₹{price:,.2f}, stop ₹{stop:,.2f}, target ₹{item.target_price:,.2f}, "
-        f"score {item.trade_score:.1f}/7."
+        f"{item.shares} share{'' if item.shares == 1 else 's'} at ₹{price:,.2f}, stop ₹{stop:,.2f}, target ₹{item.target_price:,.2f}, "
+        f"score {item.trade_score:.1f}/7{bonus}."
     )
 
 

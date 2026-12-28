@@ -120,7 +120,7 @@ export function TradeHistoryPanel({
           </strong>
         </span>
         <span className="text-slate-400">
-          Statutory SEBI Friction:{' '}
+          Charges and slippage:{' '}
           <strong className="text-amber-300">{formatInr(filteredFriction)}</strong>
         </span>
       </div>
