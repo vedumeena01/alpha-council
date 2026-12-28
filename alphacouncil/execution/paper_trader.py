@@ -2,8 +2,7 @@
 Forward Paper Trading Engine & Deterministic Trade Journal Auditor.
 Executes Constitution Draft v1.2 under realistic Indian market microstructure:
 - Point-in-Time Multi-Symbol Bar ingestion (10 NSE Equities).
-- GTF Demand & Supply Zone Identification & Deterministic Scoring (Freshness, Strength, Base).
-- Parent Sector Support Boolean Gate.
+- Demand zone scoring and sector support from `execution.entry_rules`.
 - Synchronous Pre-Trade Risk Engine:
   * Single-Stock 20% Notional Cap.
   * Sector 30% Notional Cap.
@@ -22,21 +21,15 @@ Executes Constitution Draft v1.2 under realistic Indian market microstructure:
 from dataclasses import dataclass, field, asdict
 from enum import Enum
 import json
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, List, Mapping, Optional, Tuple
 import numpy as np
 
 from alphacouncil.data.feed import MarketDataFeed, Bar
 from alphacouncil.data.calendar import PointInTimeCalendar
-from alphacouncil.alpha.zone_engine import (
-    DemandSupplyEngine,
-    TimeframeTier,
-)
-from alphacouncil.alpha.sector_engine import (
-    STOCK_TO_SECTOR_LOOKUP,
-    SectorName,
-)
+from alphacouncil.alpha.sector_engine import trading_sector
 from alphacouncil.risk.pre_trade import PreTradeRiskEngine, RiskValidationResult
 from alphacouncil.risk.kill_switch import IntradayKillSwitch
+from alphacouncil.execution.entry_rules import score_demand_zones, sector_support
 from alphacouncil.execution.friction import IndianMarketFrictionModel, FrictionBreakdown
 
 
@@ -144,7 +137,7 @@ class PaperTradingReport:
     gap_down_events_count: int
     total_gap_slippage_inr: float
     score_7_win_rate_pct: float
-    score_6_5_win_rate_pct: float
+    score_below_7_win_rate_pct: float
     circuit_breakers_tripped: int
     trade_journal: List[PaperTradeRecord] = field(default_factory=list)
 
@@ -218,7 +211,13 @@ class ForwardPaperTestingEngine:
                 today_date=today_date,
             )
 
-            # B. Evaluate Pending Orders from Prior Days for Fills on Bar t
+            # B. Cancel pending entries if exits have triggered a risk halt.
+            status = self.kill_switch.update_valuation(self.current_equity)
+            if status.is_session_halted or status.is_strategy_frozen:
+                self.pending_orders.clear()
+                circuit_breakers_count += 1
+                continue
+
             self._evaluate_pending_orders_for_fills(
                 universe_data=universe_data,
                 t_idx=t_idx,
@@ -228,6 +227,7 @@ class ForwardPaperTestingEngine:
             # C. Check Drawdown & Circuit Breaker Status
             status = self.kill_switch.update_valuation(self.current_equity)
             if status.is_session_halted or status.is_strategy_frozen:
+                self.pending_orders.clear()
                 circuit_breakers_count += 1
                 continue  # Halt new entries for this day
 
@@ -279,16 +279,17 @@ class ForwardPaperTestingEngine:
                 symbols_to_close.append((symbol, bar.open, reason, gap_slip))
                 continue
 
-            # 3. Intraday Target Hit (High reached target)
-            if bar.high >= pos.target_price:
-                symbols_to_close.append((symbol, pos.target_price, ExitReason.TARGET_HIT, 0.0))
-                continue
-
-            # 4. Intraday Stop-Loss Hit (Low breached stop-loss)
+            # 3. OHLC cannot establish which barrier was touched first.
+            # Conservatively prioritize the stop when both barriers are hit.
             if bar.low <= pos.current_stop_loss:
                 is_trailed = pos.is_risk_free_trailed or (pos.current_stop_loss >= pos.entry_price)
                 reason = ExitReason.TRAILING_STOP_EXIT if is_trailed else ExitReason.STOP_LOSS_HIT
                 symbols_to_close.append((symbol, pos.current_stop_loss, reason, 0.0))
+                continue
+
+            # 4. Intraday Target Hit
+            if bar.high >= pos.target_price:
+                symbols_to_close.append((symbol, pos.target_price, ExitReason.TARGET_HIT, 0.0))
                 continue
 
             # 5. Dynamic Trailing Stop-Loss Ratcheting
@@ -322,6 +323,10 @@ class ForwardPaperTestingEngine:
         expired_symbols = []
 
         for symbol, order in list(self.pending_orders.items()):
+            status = self.kill_switch.update_valuation(self.current_equity)
+            if status.is_session_halted or status.is_strategy_frozen:
+                expired_symbols.extend(self.pending_orders)
+                break
             bar = universe_data[symbol][t_idx]
 
             # 1. Expiration check (unfilled for > 15 sessions)
@@ -339,6 +344,33 @@ class ForwardPaperTestingEngine:
                 # Execution fill price:
                 fill_price = bar.open if bar.open < order.limit_price else order.limit_price
 
+                if self.current_equity <= 0 or not (0 < order.stop_loss < fill_price < order.target_price):
+                    expired_symbols.append(symbol)
+                    continue
+                open_risk_pct = sum(
+                    0.0025 if p.is_risk_free_trailed else
+                    p.shares * max(0.0, p.entry_price - p.current_stop_loss) / self.current_equity
+                    for p in self.active_positions.values()
+                )
+                sector_notional = sum(
+                    p.shares * p.entry_price for p in self.active_positions.values()
+                    if p.sector == order.sector
+                )
+                available = max(0.0, self.current_equity - sum(
+                    p.shares * p.entry_price for p in self.active_positions.values()
+                ))
+                quantity = min(order.shares, int(available // fill_price))
+                risk = self.pre_trade_risk.validate_order(
+                    symbol=symbol, proposed_quantity=quantity, entry_price=fill_price,
+                    current_equity=self.current_equity, is_simulation_mode=True,
+                    current_sector_notional=sector_notional,
+                    current_portfolio_open_risk_pct=open_risk_pct,
+                    stop_loss_price=order.stop_loss,
+                )
+                if not risk.is_approved or risk.adjusted_quantity <= 0:
+                    expired_symbols.append(symbol)
+                    continue
+                quantity = risk.adjusted_quantity
                 self.trade_counter += 1
                 trade_id = f"SIM-TRD-{self.trade_counter:03d}"
 
@@ -351,16 +383,19 @@ class ForwardPaperTestingEngine:
                     current_stop_loss=order.stop_loss,
                     initial_stop_loss=order.stop_loss,
                     target_price=order.target_price,
-                    shares=order.shares,
+                    shares=quantity,
                     trade_score=order.trade_score,
                     freshness_score=order.freshness_score,
                     strength_score=order.strength_score,
                     base_score=order.base_score,
                     sector_support_active=order.sector_support_active,
-                    allocated_risk_inr=order.allocated_risk_inr,
+                    allocated_risk_inr=quantity * (fill_price - order.stop_loss),
                     entry_bar_index=t_idx,
                 )
                 filled_symbols.append(symbol)
+                # Do not credit same-bar targets without intrabar data.
+                if bar.low <= order.stop_loss:
+                    self._close_position(symbol, order.stop_loss, ExitReason.STOP_LOSS_HIT, today_date)
 
         for sym in filled_symbols:
             self.pending_orders.pop(sym, None)
@@ -372,11 +407,16 @@ class ForwardPaperTestingEngine:
         universe_data: Dict[str, List[Bar]],
         t_idx: int,
         today_date: str,
+        support: Optional[Mapping[str, Optional[bool]]] = None,
     ) -> None:
         """
-        Scans universe on Bar t close for fresh Demand Zones sitting below current price.
+        Scans universe on Bar t close for qualifying Demand Zones sitting below current price.
         Validates risk through PreTradeRiskEngine and stages a PendingLimitOrder at Proximal Line.
+        Sector support comes from the universe unless the caller supplies it.
         """
+        if self.current_equity <= 0:
+            return
+
         # Calculate current open portfolio risk
         open_risk_pct = sum(
             (pos.shares * abs(pos.entry_price - pos.current_stop_loss)) / self.current_equity
@@ -391,68 +431,36 @@ class ForwardPaperTestingEngine:
         if open_risk_pct >= self.pre_trade_risk.max_total_open_risk_pct:
             return
 
+        if support is None:
+            support = sector_support({s: universe_data[s][: t_idx + 1] for s in self.universe})
+
         for symbol in self.universe:
             # Skip if already holding position or pending order in symbol
             if symbol in self.active_positions or symbol in self.pending_orders:
                 continue
 
             bars = universe_data[symbol][: t_idx + 1]
-            opens = np.array([b.open for b in bars])
-            highs = np.array([b.high for b in bars])
-            lows = np.array([b.low for b in bars])
-            closes = np.array([b.close for b in bars])
-            atrs = np.array([b.atr14 for b in bars])
             curr_bar = bars[-1]
 
-            # Detect demand zones using DemandSupplyEngine
-            engine = DemandSupplyEngine()
-            zones = engine.scan_for_zones(
-                opens=opens,
-                highs=highs,
-                lows=lows,
-                closes=closes,
-                timeframe=TimeframeTier.DAILY,
-                atr14=atrs,
+            # Nearest zone below the close that passes the entry score
+            candidate = next(
+                (z for z in score_demand_zones(bars, support.get(symbol)) if z.qualifies), None
             )
-
-            # Filter for fresh demand zones that sit BELOW current close (ready for pullback)
-            demand_zones = [
-                z for z in zones
-                if z.is_demand and z.is_fresh and z.proximal_line < curr_bar.close
-            ]
-            if not demand_zones:
+            if candidate is None:
                 continue
 
-            # Select nearest demand zone below current close
-            candidate = max(demand_zones, key=lambda z: z.proximal_line)
-
-            # Calculate Trade Score parameters
-            freshness = 3.0 if candidate.is_fresh else 1.5
-            strength = 2.0 if candidate.departure_strength >= 2 else 1.0
-            base_count = candidate.base_candles_count
-            base_score = 2.0 if 1 <= base_count <= 3 else (1.0 if base_count <= 5 else 0.0)
-            total_score = freshness + strength + base_score
-
-            # Parent Sector Support Boolean Gate
-            sector = STOCK_TO_SECTOR_LOOKUP.get(symbol, SectorName.NIFTY_AUTO.value)
-            is_sector_support = (curr_bar.close >= opens[-5])  # Sector 5-day momentum positive
-
-            # Gate Rule: If tested zone (freshness 1.5), requires sector support = True
-            if freshness == 1.5 and not is_sector_support:
-                continue
-
-            # Minimum Baseline Score Check (>= 6.5)
-            if total_score < 6.5:
-                continue
-
-            entry_price = candidate.proximal_line
-            stop_loss = candidate.distal_line
+            sector = trading_sector(symbol).value
+            entry_price = candidate.zone.proximal_line
+            stop_loss = candidate.zone.distal_line
             stop_distance = abs(entry_price - stop_loss)
 
             # Constitution v1.2 Rule: Stop Distance Floor >= 0.75 * ATR14
             if stop_distance < 0.75 * curr_bar.atr14:
                 stop_loss = round(entry_price - (0.75 * curr_bar.atr14), 2)
                 stop_distance = abs(entry_price - stop_loss)
+
+            if not (0 < stop_loss < entry_price) or stop_distance <= 0:
+                continue
 
             target_price = round(entry_price + (2.5 * stop_distance), 2)  # 2.5:1 Target RRR
 
@@ -474,6 +482,7 @@ class ForwardPaperTestingEngine:
                 proposed_quantity=base_qty,
                 entry_price=entry_price,
                 current_equity=self.current_equity,
+                is_simulation_mode=True,
                 current_sector_notional=current_sector_notional,
                 current_portfolio_open_risk_pct=open_risk_pct,
                 stop_loss_price=stop_loss,
@@ -495,11 +504,11 @@ class ForwardPaperTestingEngine:
                 stop_loss=stop_loss,
                 target_price=target_price,
                 shares=exec_qty,
-                trade_score=total_score,
-                freshness_score=freshness,
-                strength_score=strength,
-                base_score=base_score,
-                sector_support_active=is_sector_support,
+                trade_score=candidate.score,
+                freshness_score=candidate.freshness,
+                strength_score=candidate.strength,
+                base_score=candidate.base,
+                sector_support_active=bool(support.get(symbol)),
                 allocated_risk_inr=actual_risk_inr,
                 placed_bar_idx=t_idx,
             )
@@ -621,15 +630,15 @@ class ForwardPaperTestingEngine:
 
         # Zone Score Win Rates
         score_7_trades = [t for t in self.completed_trades if t.trade_score >= 7.0]
-        score_6_5_trades = [t for t in self.completed_trades if 6.5 <= t.trade_score < 7.0]
+        score_below_7_trades = [t for t in self.completed_trades if t.trade_score < 7.0]
 
         s7_win_rate = (
             (len([t for t in score_7_trades if t.net_pnl_inr > 0]) / len(score_7_trades)) * 100.0
             if score_7_trades else 0.0
         )
-        s65_win_rate = (
-            (len([t for t in score_6_5_trades if t.net_pnl_inr > 0]) / len(score_6_5_trades)) * 100.0
-            if score_6_5_trades else 0.0
+        below_7_win_rate = (
+            (len([t for t in score_below_7_trades if t.net_pnl_inr > 0]) / len(score_below_7_trades)) * 100.0
+            if score_below_7_trades else 0.0
         )
 
         return PaperTradingReport(
@@ -649,7 +658,7 @@ class ForwardPaperTestingEngine:
             gap_down_events_count=len(gap_events),
             total_gap_slippage_inr=round(total_gap_slip, 2),
             score_7_win_rate_pct=round(s7_win_rate, 2),
-            score_6_5_win_rate_pct=round(s65_win_rate, 2),
+            score_below_7_win_rate_pct=round(below_7_win_rate, 2),
             circuit_breakers_tripped=circuit_breakers_count,
             trade_journal=self.completed_trades,
         )

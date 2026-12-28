@@ -1,0 +1,203 @@
+<#
+.SYNOPSIS
+    Launches the Alpha Council V2 read-only dashboard alongside either the
+    real-market paper runtime or the synthetic paper-replay runtime.
+
+.DESCRIPTION
+    Strictly paper-trading only (read-only FastAPI dashboard, no live broker
+    execution). RealMarket mode reads DHAN_CLIENT_ID and DHAN_ACCESS_TOKEN from
+    the environment, or asks for them with the token hidden. They are never
+    saved or accepted on the command line. It checks the connection first, then
+    also starts the alert watcher. Dhan tokens last 24 hours, so start it again
+    with a new token each trading day. The paper account continues from -LiveDb.
+
+.EXAMPLE
+    .\scripts\launch_paper_terminal.ps1 -Mode Replay
+
+.EXAMPLE
+    .\scripts\launch_paper_terminal.ps1 -Mode RealMarket
+#>
+[CmdletBinding()]
+param(
+    [ValidateSet("RealMarket", "Replay", "DashboardOnly")]
+    [string]$Mode = "Replay",
+
+    [string]$LiveConfig = "alpha.paper.local.json",
+
+    [string]$LiveDb = "live_paper.sqlite3",
+
+    [string]$AlertLog = "alerts.jsonl",
+
+    [string]$ReplayDb = "paper_replay.sqlite3",
+
+    [string]$ApiHost = "127.0.0.1",
+
+    [int]$Port = 8000,
+
+    [double]$IntervalSeconds = 2.0,
+
+    [int]$Bars = 150,
+
+    [switch]$BuildFrontend,
+
+    [switch]$NoBrowser
+)
+
+Set-StrictMode -Version Latest
+$ErrorActionPreference = "Stop"
+
+function Start-Python([string[]]$Arguments) {
+    # Start-Process joins arguments without quoting, which splits paths that contain spaces.
+    $Quoted = $Arguments | ForEach-Object { '"' + $_ + '"' }
+    Start-Process -FilePath $PythonExe -ArgumentList $Quoted -WorkingDirectory $RepoRoot -NoNewWindow -PassThru
+}
+
+$RepoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
+Push-Location $RepoRoot
+
+$RuntimeProcess = $null
+$ApiProcess = $null
+$AlertProcess = $null
+$Prompted = $false
+$SavedId = $env:DHAN_CLIENT_ID
+$SavedToken = $env:DHAN_ACCESS_TOKEN
+
+try {
+    $VenvPython = Join-Path $RepoRoot ".venv\Scripts\python.exe"
+    if (Test-Path $VenvPython) {
+        $PythonExe = $VenvPython
+    } else {
+        $PythonCmd = Get-Command python -ErrorAction SilentlyContinue
+        if ($null -eq $PythonCmd) {
+            throw "Python interpreter not found (.venv\Scripts\python.exe or python on PATH)."
+        }
+        $PythonExe = $PythonCmd.Source
+    }
+
+    $DistIndex = Join-Path $RepoRoot "frontend\dist\index.html"
+    if ($BuildFrontend -or (-not (Test-Path $DistIndex))) {
+        Write-Host "[Alpha Council V2] Building frontend production bundle..." -ForegroundColor Cyan
+        $NpmCmd = Get-Command npm -ErrorAction SilentlyContinue
+        if ($null -eq $NpmCmd) {
+            throw "frontend/dist/index.html is missing and 'npm' was not found on PATH."
+        }
+        $NodeModules = Join-Path $RepoRoot "frontend\node_modules"
+        if (-not (Test-Path $NodeModules)) {
+            & npm --prefix frontend ci
+            if ($LASTEXITCODE -ne 0) {
+                throw "npm ci failed with exit code $LASTEXITCODE"
+            }
+        }
+        & npm --prefix frontend run build
+        if ($LASTEXITCODE -ne 0) {
+            throw "Frontend production build failed with exit code $LASTEXITCODE"
+        }
+    }
+
+    $SourceQuery = "auto"
+    if ($Mode -eq "RealMarket") {
+        $SourceQuery = "live"
+        if (-not (Test-Path $LiveConfig)) {
+            throw "Live config file not found: $LiveConfig"
+        }
+        if ([string]::IsNullOrWhiteSpace($env:DHAN_CLIENT_ID) -or [string]::IsNullOrWhiteSpace($env:DHAN_ACCESS_TOKEN)) {
+            $Prompted = $true
+            $env:DHAN_CLIENT_ID = (Read-Host "Dhan client ID").Trim()
+            $Secure = Read-Host "Dhan access token (hidden)" -AsSecureString
+            $env:DHAN_ACCESS_TOKEN = (New-Object System.Net.NetworkCredential("", $Secure)).Password.Trim()
+        }
+        Write-Host "[Alpha Council V2] Checking Dhan data access..." -ForegroundColor Cyan
+        & $PythonExe -m alphacouncil.live check --config $LiveConfig
+        if ($LASTEXITCODE -ne 0) {
+            throw "Dhan data check failed. Confirm the token is less than 24 hours old and the Data API plan is active."
+        }
+        Write-Host "[Alpha Council V2] Starting Real Market Paper Runtime (read-only Dhan market data -> $LiveDb)..." -ForegroundColor Green
+        $LiveArgs = @("-m", "alphacouncil.live", "run", "--config", $LiveConfig, "--db", $LiveDb)
+        $RuntimeProcess = Start-Python $LiveArgs
+        # Only the runtime needs the credentials. Values that were already set come back on exit.
+        Remove-Item Env:DHAN_CLIENT_ID, Env:DHAN_ACCESS_TOKEN -ErrorAction SilentlyContinue
+        $AlertArgs = @("-m", "alphacouncil.live", "alerts", "--config", $LiveConfig, "--db", $LiveDb, "--log", $AlertLog)
+        # Let the first heartbeat land so a normal start raises no alert.
+        Start-Sleep -Seconds 3
+        $AlertProcess = Start-Python $AlertArgs
+    } elseif ($Mode -eq "Replay") {
+        $SourceQuery = "sqlite"
+        Write-Host "[Alpha Council V2] Starting Synthetic Paper Replay Runtime ($ReplayDb, bars=$Bars, interval=${IntervalSeconds}s)..." -ForegroundColor Cyan
+        $ReplayArgs = @("-m", "alphacouncil.paper_runtime", "--db", $ReplayDb, "--bars", "$Bars", "--interval", "$IntervalSeconds")
+        $RuntimeProcess = Start-Python $ReplayArgs
+    }
+
+    Write-Host "[Alpha Council V2] Starting Read-Only Dashboard API at http://${ApiHost}:${Port}/?source=${SourceQuery}..." -ForegroundColor Cyan
+    $ApiArgs = @(
+        "-m", "alphacouncil.api",
+        "--db", $ReplayDb,
+        "--live-db", $LiveDb,
+        "--bars", "$Bars",
+        "--host", $ApiHost,
+        "--port", "$Port"
+    )
+    $ApiProcess = Start-Python $ApiArgs
+
+    $BaseUrl = "http://${ApiHost}:${Port}/?source=${SourceQuery}"
+    $HealthUrl = "http://${ApiHost}:${Port}/api/health?source=${SourceQuery}"
+    $Ready = $false
+    for ($i = 0; $i -lt 30; $i++) {
+        if ($ApiProcess.HasExited) {
+            throw "Dashboard API exited unexpectedly with code $($ApiProcess.ExitCode)."
+        }
+        try {
+            $Resp = Invoke-WebRequest -Uri $HealthUrl -UseBasicParsing -TimeoutSec 2
+            if ($Resp.StatusCode -eq 200) {
+                $Ready = $true
+                break
+            }
+        } catch {
+            Start-Sleep -Milliseconds 300
+        }
+    }
+
+    if ($Ready) {
+        Write-Host "[Alpha Council V2] Dashboard ready at $BaseUrl" -ForegroundColor Green
+        Write-Host "[Alpha Council V2] Press Ctrl+C in this window to stop processes." -ForegroundColor DarkGray
+        if (-not $NoBrowser) {
+            Start-Process $BaseUrl | Out-Null
+        }
+    } else {
+        Write-Warning "Dashboard API started but /api/health did not respond within timeout ($BaseUrl)."
+    }
+
+    while (-not $ApiProcess.HasExited) {
+        if ($Mode -eq "RealMarket" -and $RuntimeProcess.HasExited) {
+            throw "The paper bot stopped. Start this script again to resume the same account."
+        }
+        if ($null -ne $AlertProcess -and $AlertProcess.HasExited) {
+            Write-Warning "Alerts stopped. The bot is still running. Start this script again to restore them."
+            $AlertProcess = $null
+        }
+        Start-Sleep -Seconds 1
+    }
+    throw "The dashboard stopped, so everything was stopped. Start this script again to resume the same account."
+} finally {
+    if ($Prompted) {
+        Remove-Item Env:DHAN_CLIENT_ID, Env:DHAN_ACCESS_TOKEN -ErrorAction SilentlyContinue
+    } else {
+        $env:DHAN_CLIENT_ID = $SavedId
+        $env:DHAN_ACCESS_TOKEN = $SavedToken
+    }
+    if ($null -ne $AlertProcess -and (-not $AlertProcess.HasExited)) {
+        Stop-Process -Id $AlertProcess.Id -Force -ErrorAction SilentlyContinue
+    }
+    if ($null -ne $ApiProcess -and (-not $ApiProcess.HasExited)) {
+        Write-Host "[Alpha Council V2] Stopping Dashboard API..." -ForegroundColor Yellow
+        Stop-Process -Id $ApiProcess.Id -Force -ErrorAction SilentlyContinue
+    }
+    if ($null -ne $RuntimeProcess -and (-not $RuntimeProcess.HasExited)) {
+        Write-Host "[Alpha Council V2] Stopping paper runtime..." -ForegroundColor Yellow
+        Stop-Process -Id $RuntimeProcess.Id -ErrorAction SilentlyContinue
+        Start-Sleep -Milliseconds 500
+        if (-not $RuntimeProcess.HasExited) {
+            Stop-Process -Id $RuntimeProcess.Id -Force -ErrorAction SilentlyContinue
+        }
+    }
+    Pop-Location
+}
