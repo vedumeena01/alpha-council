@@ -22,6 +22,56 @@ Signals can only suggest a trade. Fixed rules decide the size, can refuse it, an
 > [!IMPORTANT]
 > This is a research prototype, not investment advice, and it has not shown a profitable edge. See [Status and limitations](#status-and-limitations).
 
+## The paper-trading engine
+
+The newest part of the project. It reads NSE prices from DhanHQ, scans stocks for demand zones, scores each zone, applies risk limits, places **virtual** limit orders and manages every exit. A read-only dashboard shows each step and the reason for each decision. No real order can be sent.
+
+| Step | What happens | Code |
+| --- | --- | --- |
+| Prices | DhanHQ V2 WebSocket ticks. Stale, repeated and out-of-order ticks are rejected. | [`data/dhan.py`](alphacouncil/data/dhan.py) |
+| History | Completed daily candles, checked for gaps, splits and missing sessions. | [`live/runtime.py`](alphacouncil/live/runtime.py) |
+| Scan and score | Each demand zone gets a score out of 7. An entry needs 6.5. A rising sector adds 2. | [`execution/entry_rules.py`](alphacouncil/execution/entry_rules.py) |
+| Risk check | At most 20% in one stock, 30% in one sector and 3% total open risk. | [`risk/pre_trade.py`](alphacouncil/risk/pre_trade.py) |
+| Paper order | Virtual limit order, filled against real prices with slippage and Indian charges. | [`live/ledger.py`](alphacouncil/live/ledger.py) |
+| Exit | Stop, target or trailing stop. Entries halt at a 2% daily or 6% monthly drawdown. | [`risk/kill_switch.py`](alphacouncil/risk/kill_switch.py) |
+
+The score measures how well a zone matches the rules. It is not a forecast probability.
+
+### Results on real past prices
+
+The engine replayed real daily prices of 10 large NSE stocks, starting with ₹1,00,000. Charges and slippage are included. The rules were not adjusted to improve the result.
+
+| 7 January 2025 to 20 November 2026 (464 sessions) | |
+| --- | ---: |
+| Final account value | ₹93,483 (−6.5%) |
+| Equal buy and hold of the same stocks, before charges | +5.8% |
+| Closed trades | 60 |
+| Trades with a profit | 11 (18%) |
+| Profit factor | 0.66 |
+| Largest drawdown | 12.9% |
+
+The engine sized, limited and exited every trade by its rules. The rules themselves lost money and did worse than holding the stocks, so they still need research. The path of prices inside a day is not known, so the replay assumes the unfavourable extreme came first. Dividends are not modelled. A separate study in [PR 3](https://github.com/vedumeena01/alpha-council/pull/3) also found no profit.
+
+```bash
+python -m alphacouncil.live replay --config config/recorded-demo.json --data alphacouncil/data/real_cache --db full.sqlite3 --sessions 464 --seconds 0
+```
+
+### Run the engine on Windows
+
+Install with `pip install -e ".[dev,dhan]"`. Node.js is needed once to build the dashboard.
+
+```powershell
+# Recorded market: real past prices on a simulated clock. No account needed.
+.\scripts\launch_paper_terminal.ps1 -Mode Recorded
+
+# Real market with virtual orders. Asks for a Dhan token without showing or saving it.
+.\scripts\launch_paper_terminal.ps1 -Mode RealMarket
+```
+
+The engine has not yet run on a live Dhan token. Setup, session rules and known limits are in the [live paper bot guide](docs/V2_LIVE_PAPER_BOT.md). Replay and recovery are in the [paper backend guide](docs/V2_PAPER_MARKET_DATA.md).
+
+The sections below describe the earlier research lab. The engine does not use its backtester, sentiment or meta-labeling code.
+
 ## How it works
 
 <div align="center">
@@ -195,7 +245,8 @@ You can also press <kbd>.</kbd> on this page to open the code in a browser edito
 
 ## Status and limitations
 
-- **No proven edge.** On two years of daily data for 10 NSE stocks, the full system lost money after costs (Sharpe −1.26 over 61 trades), and also before costs. The [real data report](test_results/REAL_NSE_DATA_ANALYSIS_REPORT.md) has every number.
+- **The paper engine lost money on real past prices.** ₹1,00,000 became ₹93,483 over 464 sessions. See [the results](#results-on-real-past-prices).
+- **No proven edge in the research lab.** On two years of daily data for 10 NSE stocks, the full system lost money after costs (Sharpe −1.26 over 61 trades), and also before costs. The [real data report](test_results/REAL_NSE_DATA_ANALYSIS_REPORT.md) has every number.
 - **The demo and tests use synthetic prices.** Good results there only show that the machinery works.
 - **Sentiment is a stand-in.** The code scores a short list of keywords. FinBERT is not connected yet.
 - **Position sizing needs history.** The Kelly fraction is used only after enough closed trades to calibrate it.

@@ -23,6 +23,13 @@ SAFETY = {
 }
 
 
+RECORDED = {
+    "execution_mode": "RECORDED_MARKET_REPLAY",
+    "data_source": "RECORDED_MARKET_RUNTIME",
+    "mode_label": "RECORDED MARKET DATA • REPLAY • PAPER ONLY",
+}
+
+
 def _timestamp(value: datetime | None) -> str | None:
     return None if value is None else value.isoformat()
 
@@ -64,9 +71,17 @@ def read_telemetry(path: Path, *, now: datetime | None = None, candle_limit: int
     if state.heartbeat_at is None or state.runtime_instance_id is None:
         raise ValueError("The live runtime has not recorded a process heartbeat")
     ledger = PaperLedger(config)
-    heartbeat_age = (now - state.heartbeat_at).total_seconds()
+    recording = state.recording
+    beat = state.heartbeat_at
+    checked_at = now
+    if recording is not None:
+        # Prices carry the recorded clock. Only the process heartbeat follows the real one.
+        beat = recording.wall_heartbeat_at or beat
+    heartbeat_age = (now - beat).total_seconds()
     # The bot may commit a newer heartbeat between taking `now` and reading the account.
     alive = not state.stopped and -2 <= heartbeat_age < HEARTBEAT_TIMEOUT_SECONDS
+    if recording is not None:
+        now = state.heartbeat_at
     fresh_symbols = {
         symbol for symbol, quote in state.quotes.items()
         if -2 <= (now - quote.trade_at).total_seconds() < config.stale_after_seconds
@@ -82,24 +97,34 @@ def read_telemetry(path: Path, *, now: datetime | None = None, candle_limit: int
     fresh = feed_status == "LIVE_FEED_FRESH"
     marks_fresh = fresh and state.positions.keys() <= fresh_symbols
     freshness = feed_status if feed_status.startswith("LIVE_FEED_") else "FEED_UNAVAILABLE"
+    process = "ALIVE" if alive else ("OFFLINE" if state.stopped else "STALE")
+    safety = dict(SAFETY)
+    if recording is not None:
+        safety |= RECORDED
+        # A recorded price must never carry a label that says live.
+        feed_status = freshness = "RECORDED_PRICES" if alive else "FEED_UNAVAILABLE"
+        if recording.finished:
+            process = "COMPLETED"
+            feed_status = freshness = "REPLAY_COMPLETED"
     equity, exposure = ledger.valuation(state)
     reserved = ledger.reserved(state)
     return {
         "contract_version": TELEMETRY_VERSION,
-        "execution_mode": SAFETY["execution_mode"],
+        "execution_mode": safety["execution_mode"],
         "read_only": True,
         "real_money_trading_enabled": False,
         "is_simulation": True,
         "schema_version": version,
         "checkpoint_revision": str(revision),
-        "safety": dict(SAFETY),
-        "connection_status": "CONNECTED" if fresh else "DISCONNECTED",
+        "safety": safety,
+        "recording": recording.model_dump(mode="json") if recording is not None else None,
+        "connection_status": "CONNECTED" if fresh or recording is not None else "DISCONNECTED",
         "runtime_instance_id": state.runtime_instance_id,
         "activity_source": "PROCESS_HEARTBEAT",
-        "process_heartbeat_status": "ALIVE" if alive else ("OFFLINE" if state.stopped else "STALE"),
-        "process_heartbeat_utc": _timestamp(state.heartbeat_at),
-        "last_checked_utc": now.isoformat(),
-        "market_data_provider": "DhanHQ V2",
+        "process_heartbeat_status": process,
+        "process_heartbeat_utc": _timestamp(beat),
+        "last_checked_utc": checked_at.isoformat(),
+        "market_data_provider": f"Recorded: {recording.source}" if recording is not None else "DhanHQ V2",
         "market_data_freshness": freshness,
         "feed_status": feed_status,
         "feed_error": state.last_error,
@@ -120,6 +145,14 @@ def read_telemetry(path: Path, *, now: datetime | None = None, candle_limit: int
         "paused_symbols": {s: why for s, why in state.skipped.items() if s not in state.positions} | state.paused,
         "stale_symbols": sorted(config.security_ids.keys() - fresh_symbols) if state.session_open and alive else [],
         "daily_equity": daily_equity,
+        "engine": {
+            "fresh_symbols": len(fresh_symbols),
+            "history_symbols": (
+                len(config.security_ids) - len(state.skipped) if state.history_ready or not state.session_open else 0
+            ),
+            "decisions": state.decisions,
+            "orders_filled": len(trades) + len(state.positions),
+        },
         "symbols": list(config.security_ids),
         "latest_ticks": {symbol: {
             "symbol": symbol, "price": quote.price, "timestamp_utc": _timestamp(quote.trade_at),

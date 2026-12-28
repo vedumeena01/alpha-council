@@ -1,3 +1,6 @@
+> **Historical research notes.** These reports cover older modules that the current engine does not use, and many use generated prices.
+> A pass rate here counts software tests, not profitable trades. Current results are in the main README. The Dhan adapter report describes code that was removed.
+
 # 🏛️ AlphaCouncil: Episode Test Results & Comparison Matrix
 > **Master Registry:** Automated empirical test results tracking each episode of *Trading in the Zone*.  
 > **Purpose:** Compare test coverage, validation accuracy, and rule verification across the training curriculum.

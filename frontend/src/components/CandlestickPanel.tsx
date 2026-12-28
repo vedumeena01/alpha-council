@@ -104,7 +104,7 @@ export function CandlestickPanel({
 
     const chart = createChart(container, {
       width: container.clientWidth || 600,
-      height: 360,
+      height: window.innerWidth >= 1280 ? 600 : 360,
       layout: {
         background: { type: ColorType.Solid, color: '#090e18' },
         textColor: '#94a3b8',
@@ -345,6 +345,8 @@ export function CandlestickPanel({
               ? 'MOCK OHLCV PREVIEW'
               : syncedChart?.safety.execution_mode === 'REAL_MARKET_PAPER'
                 ? 'REAL NSE OHLCV'
+                : syncedChart?.safety.execution_mode === 'RECORDED_MARKET_REPLAY'
+                  ? 'RECORDED NSE OHLCV'
                 : 'SYNTHETIC REPLAY OHLCV'}
           </span>
           {isStale && (
@@ -487,7 +489,7 @@ export function CandlestickPanel({
         </div>
       )}
 
-      <div className="relative mt-3 min-h-[360px] w-full overflow-hidden rounded-lg border border-slate-800 bg-[#090e18]">
+      <div className="relative mt-3 min-h-[360px] w-full xl:min-h-[600px] overflow-hidden rounded-lg border border-slate-800 bg-[#090e18]">
         {loading && !syncedChart && (
           <div className="flex h-[360px] items-center justify-center font-mono text-xs text-slate-400">
             Loading candlestick bars...

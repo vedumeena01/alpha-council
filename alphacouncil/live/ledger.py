@@ -74,6 +74,19 @@ class DailyEquity(BaseModel):
     strategy_version: str
 
 
+class RecordingInfo(BaseModel):
+    """Marks an account that replays recorded prices instead of a live feed."""
+
+    source: str
+    price_path: str
+    first_session: date
+    last_session: date
+    sessions: int
+    sessions_done: int = 0
+    finished: bool = False
+    wall_heartbeat_at: datetime | None = None  # heartbeat_at follows the recorded clock.
+
+
 class LiveState(BaseModel):
     cash: float
     peak_equity: float
@@ -88,6 +101,8 @@ class LiveState(BaseModel):
     quotes: dict[str, Quote] = Field(default_factory=dict)
     next_order_id: int = 1
     evaluated: set[str] = Field(default_factory=set)
+    decisions: dict[str, str] = Field(default_factory=dict)  # What today's scan decided for each stock.
+    recording: RecordingInfo | None = None
     paused: dict[str, str] = Field(default_factory=dict)  # Held stocks waiting for an operator check.
     paused_quotes: dict[str, Quote] = Field(default_factory=dict)  # Their last price on the day of the jump.
     skipped: dict[str, str] = Field(default_factory=dict)  # Stocks without entries this session.
@@ -180,7 +195,8 @@ class PaperLedger:
         )
         return approval.adjusted_quantity if approval.is_approved else 0
 
-    def stage(self, state: LiveState, setup: PendingLimitOrder, history: StrategyHistory, now: datetime) -> None:
+    def stage(self, state: LiveState, setup: PendingLimitOrder, history: StrategyHistory, now: datetime) -> bool:
+        """Place a virtual limit order if the risk limits leave room for at least one share."""
         shares = min(setup.shares, int(history.adv20 * self.friction.max_adv_participation))
         shares = self._capacity(state, setup, shares, setup.limit_price)
         if shares:
@@ -190,6 +206,7 @@ class PaperLedger:
                 daily_volatility=history.daily_volatility, strategy_version=STRATEGY_VERSION,
             )
             state.next_order_id += 1
+        return shares > 0
 
     def finish(self, state: LiveState, symbol: str, status: str, now: datetime, shares: int = 0) -> OrderResult:
         return OrderResult(order=state.orders.pop(symbol), status=status, timestamp=now, filled_shares=shares)
@@ -211,7 +228,7 @@ class PaperLedger:
             "shares": shares, "entry_price": entry_price, "stop": position.stop / factor,
         })
 
-    def _slip(self, order: Order, shares: int, observed: float) -> float:
+    def slip(self, order: Order, shares: int, observed: float) -> float:
         impact = self.friction.gamma_impact * order.daily_volatility * sqrt(shares / order.adv20)
         return observed * min(0.05, self.config.slippage_bps / 10_000 + impact)
 
@@ -222,7 +239,7 @@ class PaperLedger:
             return None
         if quote.price <= order.setup.stop_loss:
             return self.finish(state, symbol, "STOP_INVALIDATION", quote.received_at)
-        slip = self._slip(order, order.shares, quote.price)
+        slip = self.slip(order, order.shares, quote.price)
         fill_price = quote.price + slip
         if fill_price > order.setup.limit_price:
             return None
@@ -241,7 +258,7 @@ class PaperLedger:
         position = state.positions[symbol]
         if quote.trade_at <= position.entry_at:
             return None
-        slip = self._slip(position.order, position.shares, quote.price)
+        slip = self.slip(position.order, position.shares, quote.price)
         fill_price = quote.price - slip
         if quote.price <= position.stop:
             reason = "TRAILING_STOP_EXIT" if position.stop > position.order.setup.stop_loss else "STOP_LOSS_HIT"

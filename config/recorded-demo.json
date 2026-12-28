@@ -1,0 +1,7 @@
+{
+  "initial_capital": 100000,
+  "security_ids": {
+    "AXISBANK": 5900, "BHARTIARTL": 10604, "HDFCBANK": 1333, "ICICIBANK": 4963, "INFY": 1594,
+    "ITC": 1660, "LT": 11483, "RELIANCE": 2885, "SBIN": 3045, "TCS": 11536
+  }
+}

@@ -255,3 +255,24 @@ def test_stream_handles_transport_failure_and_redacts_url(monkeypatch, provider,
     assert clock.sleeps == [1, 2]
     assert "local-fixture" not in str(caught.value)
     assert "local-fixture" not in caplog.text
+
+
+def test_intraday_keeps_requested_sessions_and_uses_the_minute_endpoint(monkeypatch, provider, candles):
+    first = int(datetime(2026, 11, 13, 9, 15, tzinfo=dhan._IST).timestamp())
+    payload = candles | {"timestamp": [first + 300 * n for n in range(len(candles["timestamp"]))], "open_interest": [0]}
+    payload["timestamp"][-1] = first + 3 * 86400  # Dhan's end date may be included in the answer.
+    requests = stub_history(monkeypatch, provider, payload)
+    bars = provider.intraday("INFY", date(2026, 11, 13), date(2026, 11, 13), 5)
+    assert [epoch for epoch, _ in bars] == payload["timestamp"][:-1]
+    assert requests[0][0].full_url == "https://api.dhan.co/v2/charts/intraday"
+    body = json.loads(requests[0][0].data)
+    assert (body["interval"], body["fromDate"], body["toDate"]) == ("5", "2026-11-13", "2026-11-14")
+
+
+@pytest.mark.parametrize("first, last, minutes", [
+    (date(2026, 11, 13), date(2026, 11, 13), 7), (date(2026, 11, 13), date(2026, 11, 12), 5),
+    (date(2026, 1, 1), date(2026, 11, 13), 5), (date(2099, 1, 1), date(2099, 1, 2), 5),
+])
+def test_intraday_rejects_ranges_dhan_does_not_serve(provider, first, last, minutes):
+    with pytest.raises(ValueError):
+        provider.intraday("INFY", first, last, minutes)

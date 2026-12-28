@@ -32,7 +32,7 @@ export function SignalsTable({
         <div className="flex items-center gap-2">
           <Radio className="h-4 w-4 text-cyan-400" />
           <h2 className="text-sm font-bold text-white">
-            GTF Trading Signals &amp; Demand Zones
+            Trading Signals &amp; Demand Zones
           </h2>
           <span
             className={`rounded px-2 py-0.5 font-mono text-[10px] font-semibold ${

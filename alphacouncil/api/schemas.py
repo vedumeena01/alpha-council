@@ -7,12 +7,13 @@ from pydantic import BaseModel, Field
 ExecutionMode = Literal[
     "SYNTHETIC_PAPER_REPLAY",
     "REAL_MARKET_PAPER",
+    "RECORDED_MARKET_REPLAY",
     "PAPER_TRADING_MOCK_PREVIEW",
     "DISCONNECTED",
 ]
 DataSourceType = Literal[
     "SQLITE_CHECKPOINT",
-    "REAL_MARKET_PAPER_RUNTIME",
+    "REAL_MARKET_PAPER_RUNTIME", "RECORDED_MARKET_RUNTIME",
     "MOCK_PREVIEW",
     "NONE",
 ]
@@ -46,6 +47,7 @@ MarketDataFreshness = Literal[
     "SYNTHETIC_REPLAY_ACTIVE",
     "SYNTHETIC_CHECKPOINT_STATIC",
     "REPLAY_COMPLETED",
+    "RECORDED_PRICES",
     "LIVE_FEED_FRESH",
     "LIVE_FEED_STALE",
     "FEED_UNAVAILABLE",
@@ -522,7 +524,7 @@ class BotActivityLogItem(BaseModel):
     message: str
     source: Literal[
         "SQLITE_CHECKPOINT",
-        "REAL_MARKET_PAPER_RUNTIME",
+        "REAL_MARKET_PAPER_RUNTIME", "RECORDED_MARKET_RUNTIME",
         "REPLAY_ENGINE_DERIVED",
         "MOCK_PREVIEW",
     ]
@@ -537,6 +539,49 @@ class BotActivityLogsResponse(BaseModel):
     safety: SafetyMetadata
 
 
+EngineStageStatus = Literal["OK", "WAITING", "BLOCKED"]
+
+
+class EngineStage(BaseModel):
+    """One step of the path from a price to a finished paper trade."""
+
+    key: Literal["prices", "history", "scan", "signals", "risk", "orders", "exits"]
+    label: str
+    value: str
+    detail: str
+    status: EngineStageStatus
+
+
+class EngineDecision(BaseModel):
+    """What the engine decided for one stock in the current session, and why."""
+
+    symbol: str
+    decision: str
+    reason: str
+
+
+class RecordingStatus(BaseModel):
+    """Where recorded prices came from and how far the replay has gone."""
+
+    source: str
+    price_path: str
+    first_session: str
+    last_session: str
+    sessions: int
+    sessions_done: int
+    finished: bool
+
+
+class EngineResponse(BaseModel):
+    """Today's run of the engine, from prices to exits."""
+
+    session: Optional[str] = None
+    strategy_version: Optional[str] = None
+    stages: List[EngineStage]
+    decisions: List[EngineDecision]
+    recording: Optional[RecordingStatus] = None
+
+
 class DashboardSnapshotResponse(BaseModel):
     """Full dashboard snapshot combining all read-only trading terminal panels."""
 
@@ -549,5 +594,6 @@ class DashboardSnapshotResponse(BaseModel):
     signals: List[TradingSignalItem]
     risk: RiskPanelResponse
     logs: List[BotActivityLogItem]
+    engine: Optional[EngineResponse] = None
     default_chart_symbol: Optional[str] = None
     charts_available: List[str] = Field(default_factory=list)

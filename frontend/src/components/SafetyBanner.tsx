@@ -71,6 +71,8 @@ function formatMarketDataTag(freshness: MarketDataFreshness, feedStatus?: string
       return 'DATA: SYNTHETIC (STATIC)';
     case 'REPLAY_COMPLETED':
       return 'DATA: REPLAY COMPLETE';
+    case 'RECORDED_PRICES':
+      return 'DATA: RECORDED NSE PRICES';
     case 'LIVE_FEED_FRESH':
       return 'DATA: LIVE NSE FEED';
     case 'LIVE_FEED_STALE':
@@ -118,6 +120,7 @@ export function SafetyBanner({
 }: SafetyBannerProps) {
   const isMock = safety.is_mock;
   const isRealMarketMode = !isMock && safety.execution_mode === 'REAL_MARKET_PAPER';
+  const isRecorded = safety.execution_mode === 'RECORDED_MARKET_REPLAY';
   const isDisconnected = connection.connection_status === 'DISCONNECTED' || isStale;
   const isReplayCompleted = connection.is_replay_mode && connection.replay_completed;
 
@@ -131,6 +134,7 @@ export function SafetyBanner({
 
   const hasDefinitiveLiveHeartbeat =
     !isStale &&
+    !isRecorded &&
     connection.process_heartbeat_status === 'ALIVE' &&
     !isReplayCompleted;
 
@@ -237,7 +241,7 @@ export function SafetyBanner({
               {effectiveConnectionLabel}
             </span>
 
-            {!isRealMarketMode ? (
+            {isRecorded ? null : !isRealMarketMode ? (
               <span
                 data-testid="checkpoint-activity-badge"
                 className={`rounded px-1.5 py-0.5 text-[10px] font-bold ${
@@ -274,6 +278,8 @@ export function SafetyBanner({
                 className={`rounded px-1.5 py-0.5 text-[10px] font-bold ${
                   connection.process_heartbeat_status === 'ALIVE'
                     ? 'bg-emerald-500/15 text-emerald-300'
+                    : connection.process_heartbeat_status === 'COMPLETED'
+                      ? 'bg-sky-500/20 text-sky-300'
                     : connection.process_heartbeat_status === 'STALE'
                       ? 'bg-amber-500/20 text-amber-300'
                       : 'bg-rose-500/20 text-rose-300'
@@ -327,7 +333,7 @@ export function SafetyBanner({
               <>
                 <span className="hidden lg:inline text-slate-600">|</span>
                 <span className="hidden lg:inline">
-                  CURSOR:{' '}
+                  {isRecorded ? 'DAY' : 'CURSOR'}:{' '}
                   <strong className="text-cyan-300">
                     {connection.replay_cursor_index}/{connection.replay_total_bars}
                   </strong>
@@ -361,11 +367,11 @@ export function SafetyBanner({
                   ALPHA COUNCIL <span className="text-cyan-400">V2</span>
                 </h1>
                 <span className="rounded bg-slate-800 px-1.5 py-0.5 font-mono text-[10px] uppercase tracking-wider text-slate-300">
-                  Paper Terminal
+                  Paper Trading Engine
                 </span>
               </div>
               <p className="text-xs text-slate-400">
-                GTF Demand/Supply • Deterministic Risk &amp; Kill Switch Monitor
+                Market data → scan → score → risk check → paper order → exit
               </p>
             </div>
           </div>
@@ -387,7 +393,7 @@ export function SafetyBanner({
                   mode === 'auto'
                     ? 'Auto'
                     : mode === 'live'
-                      ? 'Real Market'
+                      ? isRecorded ? 'Recorded Market' : 'Real Market'
                       : mode === 'sqlite'
                         ? 'SQLite'
                         : 'Mock Preview';

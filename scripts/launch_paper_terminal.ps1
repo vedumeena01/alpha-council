@@ -11,20 +11,38 @@
     also starts the alert watcher. Dhan tokens last 24 hours, so start it again
     with a new token each trading day. The paper account continues from -LiveDb.
 
+    Recorded mode runs the same engine on recorded NSE prices with a simulated
+    clock, so it works when the market is closed and needs no credentials. Every
+    screen says that the prices are recorded. Each run starts a new account.
+
+    Record mode saves completed Dhan minute candles to a file and exits. Pass that
+    file to Recorded mode with -RecordedData and -RecordedConfig.
+
 .EXAMPLE
     .\scripts\launch_paper_terminal.ps1 -Mode Replay
 
 .EXAMPLE
     .\scripts\launch_paper_terminal.ps1 -Mode RealMarket
+
+.EXAMPLE
+    .\scripts\launch_paper_terminal.ps1 -Mode Recorded -Sessions 60 -SecondsPerSession 5
 #>
 [CmdletBinding()]
 param(
-    [ValidateSet("RealMarket", "Replay", "DashboardOnly")]
+    [ValidateSet("RealMarket", "Recorded", "Record", "Replay", "DashboardOnly")]
     [string]$Mode = "Replay",
 
     [string]$LiveConfig = "alpha.paper.local.json",
 
     [string]$LiveDb = "live_paper.sqlite3",
+
+    [string]$RecordedConfig = "config/recorded-demo.json",
+
+    [string]$RecordedData = "alphacouncil/data/real_cache",
+
+    [int]$Sessions = 60,
+
+    [double]$SecondsPerSession = 5.0,
 
     [string]$AlertLog = "alerts.jsonl",
 
@@ -95,7 +113,7 @@ try {
     }
 
     $SourceQuery = "auto"
-    if ($Mode -eq "RealMarket") {
+    if ($Mode -in "RealMarket", "Record") {
         $SourceQuery = "live"
         if (-not (Test-Path $LiveConfig)) {
             throw "Live config file not found: $LiveConfig"
@@ -111,6 +129,17 @@ try {
         if ($LASTEXITCODE -ne 0) {
             throw "Dhan data check failed. Confirm the token is less than 24 hours old and the Data API plan is active."
         }
+        if ($Mode -eq "Record") {
+            New-Item -ItemType Directory -Force "recorded_runs" | Out-Null
+            $Recording = "recorded_runs/dhan_{0}.recording.json" -f (Get-Date -Format "yyyyMMdd_HHmmss")
+            & $PythonExe -m alphacouncil.live record --config $LiveConfig --out $Recording --sessions ([Math]::Min($Sessions, 40))
+            if ($LASTEXITCODE -ne 0) {
+                throw "Recording failed, so no file was saved."
+            }
+            Write-Host "Saved. Replay it with:" -ForegroundColor Green
+            Write-Host ".\scripts\launch_paper_terminal.ps1 -Mode Recorded -RecordedConfig $LiveConfig -RecordedData $Recording -Sessions $([Math]::Min($Sessions, 40)) -SecondsPerSession 15"
+            return
+        }
         Write-Host "[Alpha Council V2] Starting Real Market Paper Runtime (read-only Dhan market data -> $LiveDb)..." -ForegroundColor Green
         $LiveArgs = @("-m", "alphacouncil.live", "run", "--config", $LiveConfig, "--db", $LiveDb)
         $RuntimeProcess = Start-Python $LiveArgs
@@ -120,6 +149,15 @@ try {
         # Let the first heartbeat land so a normal start raises no alert.
         Start-Sleep -Seconds 3
         $AlertProcess = Start-Python $AlertArgs
+    } elseif ($Mode -eq "Recorded") {
+        $SourceQuery = "live"
+        New-Item -ItemType Directory -Force "recorded_runs" | Out-Null
+        $LiveDb = "recorded_runs/recorded_{0}.sqlite3" -f (Get-Date -Format "yyyyMMdd_HHmmss")
+        Write-Host "[Alpha Council V2] Replaying recorded NSE prices, not a live market ($RecordedData -> $LiveDb)..." -ForegroundColor Cyan
+        # Invariant formatting keeps the decimal point on machines with a decimal comma.
+        $Pace = $SecondsPerSession.ToString([Globalization.CultureInfo]::InvariantCulture)
+        $RecordedArgs = @("-m", "alphacouncil.live", "replay", "--config", $RecordedConfig, "--data", $RecordedData, "--db", $LiveDb, "--sessions", "$Sessions", "--seconds", $Pace)
+        $RuntimeProcess = Start-Python $RecordedArgs
     } elseif ($Mode -eq "Replay") {
         $SourceQuery = "sqlite"
         Write-Host "[Alpha Council V2] Starting Synthetic Paper Replay Runtime ($ReplayDb, bars=$Bars, interval=${IntervalSeconds}s)..." -ForegroundColor Cyan
@@ -169,6 +207,10 @@ try {
     while (-not $ApiProcess.HasExited) {
         if ($Mode -eq "RealMarket" -and $RuntimeProcess.HasExited) {
             throw "The paper bot stopped. Start this script again to resume the same account."
+        }
+        if ($Mode -eq "Recorded" -and $null -ne $RuntimeProcess -and $RuntimeProcess.HasExited) {
+            Write-Host "[Alpha Council V2] The recorded market has ended. The dashboard keeps showing its result." -ForegroundColor Green
+            $RuntimeProcess = $null
         }
         if ($null -ne $AlertProcess -and $AlertProcess.HasExited) {
             Write-Warning "Alerts stopped. The bot is still running. Start this script again to restore them."

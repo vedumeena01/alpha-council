@@ -1,10 +1,12 @@
 export type ExecutionMode =
   | 'SYNTHETIC_PAPER_REPLAY'
   | 'REAL_MARKET_PAPER'
+  | 'RECORDED_MARKET_REPLAY'
   | 'PAPER_TRADING_MOCK_PREVIEW'
   | 'DISCONNECTED';
 
 export type DataSourceType =
+  | 'RECORDED_MARKET_RUNTIME'
   | 'SQLITE_CHECKPOINT'
   | 'REAL_MARKET_PAPER_RUNTIME'
   | 'MOCK_PREVIEW'
@@ -40,6 +42,7 @@ export type MarketDataFreshness =
   | 'SYNTHETIC_REPLAY_ACTIVE'
   | 'SYNTHETIC_CHECKPOINT_STATIC'
   | 'REPLAY_COMPLETED'
+  | 'RECORDED_PRICES'
   | 'LIVE_FEED_FRESH'
   | 'LIVE_FEED_STALE'
   | 'FEED_UNAVAILABLE'
@@ -449,6 +452,36 @@ export interface BotActivityLog {
   is_mock: boolean;
 }
 
+export interface EngineStage {
+  key: 'prices' | 'history' | 'scan' | 'signals' | 'risk' | 'orders' | 'exits';
+  label: string;
+  value: string;
+  detail: string;
+  status: 'OK' | 'WAITING' | 'BLOCKED';
+}
+
+export interface EngineDecision {
+  symbol: string;
+  decision: string;
+  reason: string;
+}
+
+export interface EngineRun {
+  session: string | null;
+  strategy_version: string | null;
+  stages: EngineStage[];
+  decisions: EngineDecision[];
+  recording: {
+    source: string;
+    price_path: string;
+    first_session: string;
+    last_session: string;
+    sessions: number;
+    sessions_done: number;
+    finished: boolean;
+  } | null;
+}
+
 export interface DashboardSnapshot {
   safety: SafetyMetadata;
   connection: ConnectionStatus;
@@ -459,6 +492,7 @@ export interface DashboardSnapshot {
   signals: TradingSignal[];
   risk: RiskPanelData;
   logs: BotActivityLog[];
+  engine?: EngineRun | null;
   default_chart_symbol: string | null;
   charts_available: string[];
 }

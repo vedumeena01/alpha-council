@@ -150,7 +150,7 @@ def test_exit_impact_uses_the_shares_that_were_filled(held):
         position = bot.state.positions["INFY"]
         position.order.shares = position.shares * 100
         quote = runtime.Quote(price=90, trade_at=NEXT, received_at=NEXT)
-        slip = bot.ledger._slip(position.order, position.shares, 90)
+        slip = bot.ledger.slip(position.order, position.shares, 90)
         assert bot.ledger.exit(bot.state, "INFY", quote).exit_price == pytest.approx(90 - slip)
 
 

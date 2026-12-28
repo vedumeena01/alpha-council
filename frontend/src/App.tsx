@@ -6,6 +6,7 @@ import {
 } from './api/client';
 import { CandlestickPanel } from './components/CandlestickPanel';
 import { ConnectionAndLogsPanel } from './components/ConnectionAndLogsPanel';
+import { EnginePanel } from './components/EnginePanel';
 import { EquityCurveCard } from './components/EquityCurveCard';
 import { PortfolioKpiGrid } from './components/PortfolioKpiGrid';
 import { PositionsAndOrdersPanel } from './components/PositionsAndOrdersPanel';
@@ -587,7 +588,8 @@ export function App() {
           >
             <strong className="text-sky-300">REPLAY COMPLETED:</strong> Replay cursor
             reached {snapshot.connection.replay_cursor_index}/
-            {snapshot.connection.replay_total_bars} bars ({snapshot.connection.current_session}).
+            {snapshot.connection.replay_total_bars}{' '}
+            {snapshot.engine?.recording ? 'sessions' : 'bars'} ({snapshot.connection.current_session}).
             Paper runtime is complete and not actively trading; HTTP polling remains read-only.
           </div>
         )}
@@ -619,6 +621,13 @@ export function App() {
 
         {activeTab === 'overview' && (
           <>
+            {snapshot.engine && (
+              <EnginePanel
+                engine={snapshot.engine}
+                selectedSymbol={selectedSymbol}
+                onSelectSymbol={handleSelectSymbol}
+              />
+            )}
             <PortfolioKpiGrid
               portfolio={snapshot.portfolio}
               killSwitch={snapshot.risk.kill_switch}
