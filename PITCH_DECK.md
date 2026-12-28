@@ -4,7 +4,7 @@
 
 ## In one line
 
-A paper-trading engine for NSE cash equities, built on DhanHQ market data, that shows the reason for every
+A paper-trading engine for NSE cash equities, built for DhanHQ market data, that shows the reason for every
 decision and checks risk before every order.
 
 ## What works today
