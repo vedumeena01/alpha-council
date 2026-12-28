@@ -402,3 +402,38 @@ def test_an_unusable_database_is_reported_as_worth_a_retry(tmp_path, monkeypatch
     with pytest.raises(SystemExit) as caught:
         cli.main()
     assert caught.value.code == 1
+
+
+def test_the_momentum_account_runs_beside_the_bot_and_cannot_stop_it(tmp_path):
+    rig = Rig(tmp_path)
+    momentum = []
+
+    def spawn(arguments, environment):
+        if arguments[0] != "momentum":
+            return rig.spawn(arguments, environment)
+        momentum.append((arguments, FakeProcess(environment)))
+        return momentum[-1][1]
+
+    supervisor = Supervisor(
+        tmp_path / "c.json", tmp_path / "paper.sqlite3", tmp_path / "log", NseCalendar(), "1", "token",
+        spawn=spawn, renew=rig.renew, report=lambda now, condition: rig.said.append(condition),
+        momentum_db=tmp_path / "momentum.sqlite3",
+    )
+    supervisor.step(EVENING)
+    supervisor.step(EVENING + timedelta(seconds=40))
+    [(arguments, process)] = momentum
+    assert arguments[arguments.index("--db") + 1].endswith("momentum.sqlite3")
+    assert arguments[arguments.index("--main-db") + 1].endswith("paper.sqlite3")
+    assert process.environment["DHAN_ACCESS_TOKEN"] == "token+"
+    now = EVENING + timedelta(seconds=41)
+    for _ in range(8):  # It fails far more often than the bot may.
+        momentum[-1][1].code = 2
+        supervisor.step(now)
+        supervisor.momentum.next_start = None
+        supervisor.bot.started = now  # The bot itself stays healthy.
+        supervisor.step(now)
+    assert len(momentum) == 9 and rig.bots[-1].code is None
+    supervisor.step(now + timedelta(hours=13))  # A renewed token reaches both processes.
+    supervisor.close()
+    assert all(child.code is not None for _, child in momentum) and rig.bots[-1].code is not None
+    assert not [c for c in rig.said if c.severity == "critical" and "momentum" in c.message]

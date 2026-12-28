@@ -1,5 +1,6 @@
 """Save a checked copy of the paper account and a short report after each session."""
 
+from collections.abc import Callable
 from contextlib import closing
 from datetime import date, datetime
 import os
@@ -13,7 +14,13 @@ from alphacouncil.live.store import open_read_only
 KEEP_BACKUPS = 30
 
 
-def backup(db: Path, folder: Path, day: date) -> Path:
+def _check_account(copy: sqlite3.Connection) -> None:
+    LiveState.model_validate_json(copy.execute("SELECT state FROM live_checkpoint WHERE id=1").fetchone()[0])
+
+
+def backup(
+    db: Path, folder: Path, day: date, check: Callable[[sqlite3.Connection], object] = _check_account,
+) -> Path:
     """Copy the account while the bot runs, prove that the copy opens, then keep the newest copies."""
     folder.mkdir(parents=True, exist_ok=True)
     final = folder / f"{db.stem}-{day:%Y%m%d}.sqlite3"
@@ -24,7 +31,7 @@ def backup(db: Path, folder: Path, day: date) -> Path:
         copy.execute("PRAGMA journal_mode=DELETE")  # One file, with no sidecars to lose.
         if copy.execute("PRAGMA integrity_check").fetchone() != ("ok",):
             raise sqlite3.DatabaseError("The backup is damaged")
-        LiveState.model_validate_json(copy.execute("SELECT state FROM live_checkpoint WHERE id=1").fetchone()[0])
+        check(copy)
     os.replace(partial, final)
     for old in sorted(folder.glob(f"{db.stem}-{'[0-9]' * 8}.sqlite3"))[:-KEEP_BACKUPS]:
         old.unlink()

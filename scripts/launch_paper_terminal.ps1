@@ -13,6 +13,9 @@
     a report in paper_records after each session. After closing the window, start
     again with a new token. The paper account continues from -LiveDb.
 
+    RealMarket mode also runs a second, separate virtual account in -MomentumDb.
+    It follows one monthly momentum rule and shares no money with the main account.
+
     Recorded mode runs the same engine on recorded NSE prices with a simulated
     clock, so it works when the market is closed and needs no credentials. Every
     screen says that the prices are recorded. Each run starts a new account.
@@ -37,6 +40,8 @@ param(
     [string]$LiveConfig = "alpha.paper.local.json",
 
     [string]$LiveDb = "live_paper.sqlite3",
+
+    [string]$MomentumDb = "momentum_paper.sqlite3",
 
     [string]$RecordedConfig = "config/recorded-demo.json",
 
@@ -148,7 +153,7 @@ try {
             return
         }
         Write-Host "[Alpha Council V2] Starting Real Market Paper Runtime (read-only Dhan market data -> $LiveDb)..." -ForegroundColor Green
-        $LiveArgs = @("-m", "alphacouncil.live", "supervise", "--config", $LiveConfig, "--db", $LiveDb, "--log", $AlertLog)
+        $LiveArgs = @("-m", "alphacouncil.live", "supervise", "--config", $LiveConfig, "--db", $LiveDb, "--log", $AlertLog, "--momentum-db", $MomentumDb)
         $RuntimeProcess = Start-Python $LiveArgs
         # Only the runtime needs the credentials. Values that were already set come back on exit.
         Remove-Item Env:DHAN_CLIENT_ID, Env:DHAN_ACCESS_TOKEN -ErrorAction SilentlyContinue
@@ -173,6 +178,7 @@ try {
         "-m", "alphacouncil.api",
         "--db", $ReplayDb,
         "--live-db", $LiveDb,
+        "--momentum-db", $MomentumDb,
         "--bars", "$Bars",
         "--host", $ApiHost,
         "--port", "$Port"

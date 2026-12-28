@@ -24,6 +24,9 @@ from alphacouncil.live.runtime import LivePaperRuntime, RecordedAccountError, ut
 from alphacouncil.live.store import LiveStore, stop_file
 from alphacouncil.live.supervisor import CONFIG_ERROR, Supervisor, SupervisorStopped
 from alphacouncil.live.telemetry import read_candles, read_telemetry
+from alphacouncil.momentum.account import Account, Store
+from alphacouncil.momentum.runner import REQUESTS_PER_SECOND, Runner
+from alphacouncil.momentum.view import read_momentum
 
 
 def diagnose(
@@ -91,14 +94,23 @@ def main() -> int:
     readiness = commands.add_parser("readiness", help="Show what still separates this account from real money")
     recorder = commands.add_parser("record", help="Save completed Dhan market days to a file")
     player = commands.add_parser("replay", help="Run the engine on recorded prices with a simulated clock")
-    for command in (run, check, alerts, keeper, instruments, readiness, recorder, player):
+    momentum = commands.add_parser("momentum", help="Run the separate virtual account with the monthly momentum rule")
+    picture = commands.add_parser("momentum-status", help="Read the momentum account")
+    correction = commands.add_parser("momentum-correct", help="Record a bonus, split or dividend that prices do not show")
+    for command in (run, check, alerts, keeper, momentum, instruments, readiness, recorder, player):
         command.add_argument("--config", type=Path, required=True, help="Local JSON with no credentials")
-    for command in (run, telemetry, alerts, keeper, halt, resume, readiness, player):
+    for command in (run, telemetry, alerts, keeper, halt, resume, readiness, player, momentum, picture, correction):
         command.add_argument("--db", type=Path, required=True)
-    for command in (run, alerts, keeper):
+    for command in (run, alerts, keeper, momentum):
         command.add_argument("--stop-on-eof", action="store_true", help=argparse.SUPPRESS)
     for command in (alerts, keeper):
         command.add_argument("--log", type=Path, required=True, help="Append alerts to this JSON Lines file")
+    keeper.add_argument("--momentum-db", type=Path, help="Also run the momentum account in this database")
+    momentum.add_argument("--main-db", type=Path, help="Obey the stop sign of this account too")
+    correction.add_argument("--symbol", required=True)
+    correction.add_argument("--shares", type=int, required=True, help="Shares held after the correction")
+    correction.add_argument("--cash", type=float, default=0.0, help="Rupees to add, such as a dividend")
+    correction.add_argument("--note", required=True)
     check.add_argument("--symbol")
     check.add_argument("--stream", action="store_true", help="Also verify a fresh trade during NSE hours")
     telemetry.add_argument("--candles", metavar="SYMBOL", help="Return stored daily candles for one symbol")
@@ -111,11 +123,28 @@ def main() -> int:
     args = parser.parse_args()
     if args.command == "replay" and not (args.sessions > 0 and 0 <= args.seconds <= 30):
         parser.error("Use at least one session and 0 to 30 seconds per session")
+    if args.command == "momentum-correct" and not (args.shares > 0 and abs(args.cash) < 1e9):
+        parser.error("Use at least one share and an ordinary amount of cash")
 
     try:
         if args.command == "telemetry":
             payload = read_candles(args.db, args.candles) if args.candles else read_telemetry(args.db)
             print(json.dumps(payload, allow_nan=False))
+            return 0
+        if args.command == "momentum-status":
+            print(json.dumps(read_momentum(args.db), allow_nan=False))
+            return 0
+        if args.command == "momentum-correct":
+            if not args.db.is_file():
+                parser.exit(CONFIG_ERROR, "No momentum account exists at this path.\n")
+            try:
+                with closing(Store(args.db)) as store:
+                    account = Account(store.load())
+                    account.correct(args.symbol, args.shares, args.cash, args.note)
+                    store.commit(account)
+            except ValueError as exc:  # Also raised while the bot holds the account.
+                parser.exit(CONFIG_ERROR, f"{exc}\n")
+            print("The correction is saved.")
             return 0
         if args.command in ("halt", "resume"):
             if not args.db.is_file():
@@ -140,7 +169,7 @@ def main() -> int:
             print(json.dumps(result, indent=2))
             return 1  # Nothing is ready for real money until real order sending exists.
         stop = Event()
-        if args.command in ("run", "alerts", "supervise", "replay"):
+        if args.command in ("run", "alerts", "supervise", "replay", "momentum"):
             signal.signal(signal.SIGINT, lambda *_: stop.set())
             signal.signal(signal.SIGTERM, lambda *_: stop.set())
         if getattr(args, "stop_on_eof", False):
@@ -148,7 +177,16 @@ def main() -> int:
         if args.command == "supervise":
             client_id, token = os.getenv("DHAN_CLIENT_ID", ""), os.getenv("DHAN_ACCESS_TOKEN", "")
             DhanMarketDataProvider(config.security_ids, client_id=client_id, access_token=token)  # Refuses blank values.
-            Supervisor(args.config, args.db, args.log, calendar, client_id, token).run(stop)
+            Supervisor(args.config, args.db, args.log, calendar, client_id, token, momentum_db=args.momentum_db).run(stop)
+            return 0
+        if args.command == "momentum":
+            DhanMarketDataProvider(config.security_ids)  # Refuses blank credentials.
+            with closing(Store(args.db)) as store:
+                Runner(
+                    store, calendar,
+                    lambda ids: DhanMarketDataProvider(ids, history_requests_per_second=REQUESTS_PER_SECOND),
+                    main_stop=args.main_db, records=args.db.resolve().parent / "paper_records",
+                ).run(stop)
             return 0
         if args.command == "alerts":
             watch(args.db, calendar, args.log, stop)

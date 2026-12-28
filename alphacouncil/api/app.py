@@ -33,6 +33,7 @@ from alphacouncil.api.schemas import (
     TradingSignalItem,
     DashboardSnapshotResponse,
 )
+from alphacouncil.momentum.view import read_momentum
 
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 FRONTEND_DIST = REPO_ROOT / "frontend" / "dist"
@@ -47,6 +48,7 @@ def create_app(
     static_dir: Optional[Path] = None,
     telemetry_adapter: Optional[TelemetrySourceAdapter] = None,
     live_db_path: Optional[str] = None,
+    momentum_db_path: Optional[str] = None,
 ) -> FastAPI:
     """Builds the strictly read-only FastAPI app for Alpha Council V2."""
     env_cfg = ReplayConfig.from_env()
@@ -281,6 +283,13 @@ def create_app(
             total_count=len(snap.logs),
             safety=snap.safety,
         )
+
+    momentum_db = Path(momentum_db_path or os.getenv("ALPHACOUNCIL_MOMENTUM_DB_PATH", "momentum_paper.sqlite3"))
+
+    @application.get("/api/momentum", tags=["Momentum"])
+    def get_momentum() -> dict:
+        """The separate virtual account with the monthly momentum rule."""
+        return read_momentum(momentum_db)
 
     dist_root = static_dir if static_dir is not None else FRONTEND_DIST
     assets_dir = dist_root / "assets"

@@ -9,7 +9,7 @@ The engine is ready for paper trading on recorded prices. It is **not ready for 
 | 3 | Follow broker orders through part fills, refusals and lost answers | Built, tested against a simulated broker |
 | 4 | Run on live Dhan prices | Needs the owner's token and Data API plan |
 | 5 | Pass the order drill in Dhan's sandbox | Needs a sandbox token from Dhan Cloud |
-| 6 | Find rules that make a profit after charges | **Open. The current rules lost 6.5% over 464 recorded sessions** |
+| 6 | Find rules that make a profit after charges | **Open. The current rules lost 6.5% over 464 recorded sessions.** One new rule made a profit on past prices but fell too far to pass its test. It runs in a [separate paper account](MOMENTUM_PAPER_ACCOUNT.md) |
 | 7 | Keep a paper record of 60 sessions and 30 closed trades with those rules | Starts after step 6 |
 | 8 | Stops held at the broker, order updates over WebSocket, dividends in the account | Not built |
 | 9 | A server with a fixed internet address, and monitoring from a second machine | Not started |

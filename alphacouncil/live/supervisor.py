@@ -1,6 +1,6 @@
 """Keep the paper bot running unattended.
 
-The supervisor starts the bot and its alerts, restarts a crashed or frozen bot, renews the Dhan token
+The supervisor starts the bot, its alerts and the separate momentum account, restarts a crashed or frozen bot, renews the Dhan token
 outside market hours, and saves a backup and a report after each session. The token stays in memory.
 """
 
@@ -67,6 +67,7 @@ class Supervisor:
         spawn: Callable[[list[str], Mapping[str, str]], subprocess.Popen] = spawn,
         renew: Callable[[str, str], str] = renew_token,
         report: Callable[[datetime, Condition], None] | None = None,
+        momentum_db: Path | None = None,
     ):
         self.db = db
         self.calendar = calendar
@@ -77,6 +78,9 @@ class Supervisor:
         account = ["--config", str(config), "--db", str(db)]
         self.bot = Child("bot", ["run", *account])
         self.alerts = Child("alerts", ["alerts", *account, "--log", str(log)])
+        self.momentum = Child("momentum", [
+            "momentum", "--config", str(config), "--db", str(momentum_db), "--main-db", str(db),
+        ]) if momentum_db else None
         self.heartbeat: datetime | None = None
         self.renewed: datetime | None = None
         self.renew_retry: datetime | None = None
@@ -88,7 +92,7 @@ class Supervisor:
 
     def _environment(self, child: Child) -> dict[str, str]:
         environment = {k: v for k, v in os.environ.items() if k not in ("DHAN_CLIENT_ID", "DHAN_ACCESS_TOKEN")}
-        if child is self.bot:  # Alerts never need the credentials.
+        if child is not self.alerts:  # Alerts never need the credentials.
             environment |= {"DHAN_CLIENT_ID": self._client_id, "DHAN_ACCESS_TOKEN": self._token}
         return environment
 
@@ -158,9 +162,10 @@ class Supervisor:
             self.renew_retry = now + RETRY
             return
         self.renewed, self.renew_retry = now, None
-        if self.bot.process is not None:  # The running bot still holds the old token.
-            self._stop(self.bot)
-            self.bot.next_start = None
+        for child in filter(None, (self.bot, self.momentum)):
+            if child.process is not None:  # It still holds the old token.
+                self._stop(child)
+                child.next_start = None
 
     def _last_closed(self, now: datetime) -> MarketSession | None:
         day = now.astimezone(IST).date()
@@ -202,11 +207,15 @@ class Supervisor:
         # Alerts wait for the first heartbeat, or a normal start would raise a false alarm.
         if self.alerts.started or (self.heartbeat and self.heartbeat >= started) or now - started > ALERTS_WAIT:
             self._tend(self.alerts, now)
+            if self.momentum is not None:
+                self._tend(self.momentum, now)
         self._keep_record(now)
 
     def close(self) -> None:
         self._stop(self.bot)
         self._stop(self.alerts)
+        if self.momentum is not None:
+            self._stop(self.momentum)
 
     def run(self, stop: Event) -> None:
         keep_awake(True)

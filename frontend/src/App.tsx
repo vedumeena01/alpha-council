@@ -8,6 +8,7 @@ import { CandlestickPanel } from './components/CandlestickPanel';
 import { ConnectionAndLogsPanel } from './components/ConnectionAndLogsPanel';
 import { EnginePanel } from './components/EnginePanel';
 import { EquityCurveCard } from './components/EquityCurveCard';
+import { MomentumPanel } from './components/MomentumPanel';
 import { PortfolioKpiGrid } from './components/PortfolioKpiGrid';
 import { PositionsAndOrdersPanel } from './components/PositionsAndOrdersPanel';
 import { RiskAndKillSwitchPanel } from './components/RiskAndKillSwitchPanel';
@@ -34,6 +35,7 @@ const VALID_TABS: readonly NavTab[] = [
   'history',
   'risk',
   'logs',
+  'momentum',
 ];
 
 function initialSourceMode(): SourceQueryMode {
@@ -743,6 +745,8 @@ export function App() {
             />
           </>
         )}
+
+        {activeTab === 'momentum' && <MomentumPanel />}
 
         {activeTab === 'risk' && <RiskAndKillSwitchPanel risk={snapshot.risk} />}
 
