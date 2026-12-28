@@ -28,6 +28,7 @@ from alphacouncil.data.provider import (
 
 _HISTORY_URL = "https://api.dhan.co/v2/charts/historical"
 _INTRADAY_URL = "https://api.dhan.co/v2/charts/intraday"
+_RENEW_URL = "https://api.dhan.co/v2/RenewToken"
 _FEED_URL = "wss://api-feed.dhan.co"
 _IST = timezone(timedelta(hours=5, minutes=30))
 _HISTORY_COLUMNS = ("timestamp", "open", "high", "low", "close", "volume")
@@ -48,6 +49,27 @@ _WIRE_LOG.propagate = False
 class _RejectRedirects(HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         return None
+
+
+def renew_token(client_id: str, token: str) -> str:
+    """Exchange a working Dhan Web token for one that lasts another 24 hours. An expired token cannot be renewed."""
+    request = Request(_RENEW_URL, headers={
+        "access-token": token, "dhanClientId": client_id, "Accept": "application/json",
+    })
+    try:
+        with build_opener(_RejectRedirects()).open(request, timeout=_TIMEOUT) as response:
+            answer = json.loads(response.read(65_536))
+    except HTTPError as exc:
+        exc.close()
+        if exc.code == 429 or exc.code >= 500:
+            raise MarketDataUnavailable(f"Dhan token renewal failed (HTTP {exc.code})") from None
+        raise MarketDataAccessError(f"Dhan refused to renew the token (HTTP {exc.code})") from None
+    except (URLError, OSError, HTTPException, ValueError, RecursionError):
+        raise MarketDataUnavailable("Dhan token renewal did not return an answer") from None
+    fresh = answer.get("accessToken") if isinstance(answer, dict) else None
+    if not isinstance(fresh, str) or not fresh or any(not 33 <= ord(c) <= 126 for c in fresh):
+        raise MarketDataAccessError("Dhan returned no renewed token")
+    return fresh
 
 
 def _retry_delay(header: str | None) -> float:

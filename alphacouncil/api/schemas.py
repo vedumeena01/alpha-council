@@ -409,7 +409,7 @@ class RiskAuditLogItem(BaseModel):
 class KillSwitchStatus(BaseModel):
     """Current drawdown state and sticky halt/freeze status."""
 
-    status_label: Literal["NOMINAL", "SESSION_HALTED", "STRATEGY_FROZEN"]
+    status_label: Literal["NOMINAL", "SESSION_HALTED", "STRATEGY_FROZEN", "OPERATOR_STOPPED"]
     is_session_halted: bool
     is_strategy_frozen: bool
     intraday_hwm: float

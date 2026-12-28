@@ -43,6 +43,9 @@ update_consolidated.py
 *.paper.local.json
 alerts.jsonl
 recorded_runs/
+paper_records/
+*.sqlite3.stop
+*.sqlite3.sandbox
 *.recording.json
 *.sqlite3
 *.sqlite3-wal

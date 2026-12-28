@@ -41,7 +41,8 @@ def build_engine(
     scanned = sum(counts.values())
     placed, blocked = counts["ORDER_PLACED"], counts["RISK_LIMIT"]
     signals = placed + blocked + counts["PRICE_BELOW_STOP"]
-    halted = tel["risk"]["is_session_halted"] or tel["risk"]["is_strategy_frozen"]
+    stopped = tel["risk"]["is_operator_stopped"]
+    halted = stopped or tel["risk"]["is_session_halted"] or tel["risk"]["is_strategy_frozen"]
     wins = sum(trade.net_pnl_inr > 0 for trade in trades)
     fresh, ready = engine["fresh_symbols"], engine["history_symbols"]
     stages = [
@@ -64,8 +65,9 @@ def build_engine(
             status="OK" if scanned else "WAITING",
         ),
         EngineStage(
-            key="risk", label="Risk check", value="HALTED" if halted else f"{placed} passed",
-            detail=tel["risk"]["action_taken"] if halted else f"{blocked} blocked by limits",
+            key="risk", label="Risk check", value="STOPPED" if stopped else "HALTED" if halted else f"{placed} passed",
+            detail="stopped by the operator" if stopped else (
+                tel["risk"]["action_taken"] if halted else f"{blocked} blocked by limits"),
             status="BLOCKED" if halted else ("OK" if scanned else "WAITING"),
         ),
         EngineStage(

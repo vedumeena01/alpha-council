@@ -275,7 +275,7 @@ class LivePaperRuntime:
         return all(self._fresh(state, symbol, now) for symbol in state.positions if symbol not in state.paused)
 
     def _stage(self, state: LiveState, now: datetime) -> None:
-        if state.session_halted or not self._history or state.session is None or not self._marks_fresh(state, now):
+        if state.session_halted or state.operator_stop or not self._history or state.session is None or not self._marks_fresh(state, now):
             return
         ready = {symbol for symbol in self._history if self._fresh(state, symbol, now)}
         self._ready_at = self._ready_at or now
@@ -316,10 +316,11 @@ class LivePaperRuntime:
                 staged = self.ledger.stage(state, setup, history, now)
                 state.decisions[symbol] = "ORDER_PLACED" if staged else "RISK_LIMIT"
 
-    def _cancel_on_risk_halt(self, state: LiveState, now: datetime, orders: list[OrderResult]) -> None:
-        if state.session_halted:
+    def _cancel_on_halt(self, state: LiveState, now: datetime, orders: list[OrderResult]) -> None:
+        if state.operator_stop or state.session_halted:
+            status = "OPERATOR_STOP" if state.operator_stop else "RISK_HALT"
             for symbol in tuple(state.orders):
-                orders.append(self.ledger.finish(state, symbol, "RISK_HALT", now))
+                orders.append(self.ledger.finish(state, symbol, status, now))
 
     def _tick(
         self, state: LiveState, event: TickReceived, session: MarketSession, now: datetime,
@@ -358,7 +359,7 @@ class LivePaperRuntime:
             if result is not None:
                 orders.append(result)
                 self.ledger.update_risk(state)
-        self._cancel_on_risk_halt(state, now, orders)
+        self._cancel_on_halt(state, now, orders)
 
     def cycle(self, now: datetime, events: Iterable[FeedEvent] = (), *, stopping: bool = False) -> None:
         """Process a batch in event order and commit the account and journals together."""
@@ -371,6 +372,9 @@ class LivePaperRuntime:
         daily = None
         state.strategy_version = STRATEGY_VERSION
         state.stopped = stopping
+        state.operator_stop = self.store.operator_stopped()
+        if state.operator_stop:  # Also outside market hours, and before any price can fill an order.
+            self._cancel_on_halt(state, now, orders)
         state.session_open = session is not None
         if session != self._open_session:
             self._fresh_symbols.clear()
