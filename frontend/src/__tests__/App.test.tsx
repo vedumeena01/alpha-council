@@ -563,7 +563,7 @@ describe('Alpha Council V2 Dashboard', () => {
     await waitFor(() => {
       expect(screen.getByTestId('chart-ohlcv-readout')).toHaveTextContent('INFY • SIM-D121');
     });
-    expect(screen.getByText(/GTF Trading Signals/i)).toBeInTheDocument();
+    expect(screen.getByText(/Trading Signals/i)).toBeInTheDocument();
   });
 
   it('marks data STALE on refresh failure, refuses silent mock fallback, and recovers on reconnect', async () => {

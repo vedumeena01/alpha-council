@@ -15,6 +15,9 @@
     clock, so it works when the market is closed and needs no credentials. Every
     screen says that the prices are recorded. Each run starts a new account.
 
+    Record mode saves completed Dhan minute candles to a file and exits. Pass that
+    file to Recorded mode with -RecordedData and -RecordedConfig.
+
 .EXAMPLE
     .\scripts\launch_paper_terminal.ps1 -Mode Replay
 
@@ -26,7 +29,7 @@
 #>
 [CmdletBinding()]
 param(
-    [ValidateSet("RealMarket", "Recorded", "Replay", "DashboardOnly")]
+    [ValidateSet("RealMarket", "Recorded", "Record", "Replay", "DashboardOnly")]
     [string]$Mode = "Replay",
 
     [string]$LiveConfig = "alpha.paper.local.json",
@@ -110,7 +113,7 @@ try {
     }
 
     $SourceQuery = "auto"
-    if ($Mode -eq "RealMarket") {
+    if ($Mode -in "RealMarket", "Record") {
         $SourceQuery = "live"
         if (-not (Test-Path $LiveConfig)) {
             throw "Live config file not found: $LiveConfig"
@@ -125,6 +128,17 @@ try {
         & $PythonExe -m alphacouncil.live check --config $LiveConfig
         if ($LASTEXITCODE -ne 0) {
             throw "Dhan data check failed. Confirm the token is less than 24 hours old and the Data API plan is active."
+        }
+        if ($Mode -eq "Record") {
+            New-Item -ItemType Directory -Force "recorded_runs" | Out-Null
+            $Recording = "recorded_runs/dhan_{0}.recording.json" -f (Get-Date -Format "yyyyMMdd_HHmmss")
+            & $PythonExe -m alphacouncil.live record --config $LiveConfig --out $Recording --sessions ([Math]::Min($Sessions, 40))
+            if ($LASTEXITCODE -ne 0) {
+                throw "Recording failed, so no file was saved."
+            }
+            Write-Host "Saved. Replay it with:" -ForegroundColor Green
+            Write-Host ".\scripts\launch_paper_terminal.ps1 -Mode Recorded -RecordedConfig $LiveConfig -RecordedData $Recording -Sessions $([Math]::Min($Sessions, 40)) -SecondsPerSession 15"
+            return
         }
         Write-Host "[Alpha Council V2] Starting Real Market Paper Runtime (read-only Dhan market data -> $LiveDb)..." -ForegroundColor Green
         $LiveArgs = @("-m", "alphacouncil.live", "run", "--config", $LiveConfig, "--db", $LiveDb)

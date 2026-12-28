@@ -34,6 +34,29 @@ On Windows, `.\scripts\launch_paper_terminal.ps1 -Mode RealMarket` does this in 
 
 `run` stays active across market boundaries and emits its heartbeat while waiting for the next session. A process supervisor can restart it after a host or process failure. Send Ctrl+C or SIGTERM for a graceful stop. Resume with the same account config and SQLite path. Keep the WAL and SHM sidecars alongside the live database while the process runs. Use SQLite's backup facility for an online backup. The separate `*.writer.sqlite3` file holds the account writer lock and can remain on disk after the OS releases the lock. Readers use `mode=ro` URI access.
 
+## Recorded market replay
+
+`replay` runs the same scan, risk checks, fills and account on recorded prices with a simulated clock. Only the clock and the price source differ from `run`.
+
+```bash
+python -m alphacouncil.live replay --config config/recorded-demo.json --data alphacouncil/data/real_cache --db replay.sqlite3 --sessions 60 --seconds 5
+python -m alphacouncil.live record --config alpha.paper.local.json --out days.recording.json --sessions 20 --minutes 5
+```
+
+`--data` takes a file written by `record`, or the repository's folder of cached daily candles. `record` needs the same Dhan token and Data API plan as `run`, and saves completed sessions only. Each session's scan sees only candles from earlier sessions.
+
+Prices between two recorded points are unknown. The replay assumes the price passed through every level between them. Within one candle it visits the high first for a stock with no holding, and the low first for a holding, so a stop is hit before a target. With daily candles all stocks reach their extremes together, which overstates the drawdown. Minute candles reduce both effects.
+
+A replay database is marked for life. `run` refuses it, `replay` refuses a database that was already used, and telemetry reports `RECORDED_MARKET_REPLAY` with `RECORDED_PRICES` or `REPLAY_COMPLETED`, never a live value. The `recording` field names the price source and dates.
+
+`telemetry.engine` reports the count at each step and the decision for each stock in the current session.
+
+## Dhan order requests
+
+`python -m alphacouncil.execution.dhan_orders preview --db live-paper.sqlite3` prints a DhanHQ Super Order request for each waiting paper order and sends nothing. Prices are rounded to NSE price steps in the direction that lowers risk. The step comes from the price band, while the exchange resets each stock monthly, so check it against Dhan's instrument list.
+
+The `sandbox` command sends plain limit entries to `https://sandbox.dhan.co/v2` and compares holdings. It needs `DHAN_SANDBOX_CLIENT_ID` and `DHAN_SANDBOX_TOKEN` from Dhan Cloud. Dhan does not list Super Orders among its sandbox endpoints. This has been tested only with local responses. The file contains no production address.
+
 ## Sessions, strategy and fills
 
 - The scheduler uses the NSE normal cash-equity window of 09:15–15:30 IST, weekdays and published holidays. The built-in calendar covers regular sessions in 2026, with the January 15 amendment, and 2027. The 2027 dates agree across two published copies of the exchange list of 22 December 2026. The NSE PDF itself was unreachable when they were added, so check them against it. October 29, 2027 stays closed until NSE announces the Muhurat timings. Add each new year before December ends. Nonregular sessions require an explicit override. Outside covered dates the runtime keeps its heartbeat and refuses to trade. Maintain a local calendar from current exchange notices. The optional `calendar` config accepts `start`, `end`, `holidays` as ISO dates and `overrides` from ISO date to either `["HH:MM", "HH:MM"]` or `null` for a closure. It replaces the built-in calendar and can be updated when resuming an account. Include the final session of the prior year when extending year-boundary coverage. [NSE timings](https://betanseapi.nseindia.com/static/market-data/market-timings) · [2026 holidays](https://nsearchives.nseindia.com/content/circulars/CMTR71775.pdf) · [January 15 amendment](https://nsearchives.nseindia.com/content/circulars/CMTR72260.pdf) · [2027 holidays](https://nsearchives.nseindia.com/content/circulars/CMTR78111.pdf)

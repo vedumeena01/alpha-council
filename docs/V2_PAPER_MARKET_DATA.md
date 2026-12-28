@@ -46,6 +46,8 @@ The current paper runtime values realized equity at daily session boundaries and
 
 The older Yahoo cache loader can substitute an existing local file after a download failure without checking its age. It derives session labels using the host timezone and estimates circuit bands from the previous close. The legacy backtest indexes all symbols by the first symbol's bar count, so any future connection to provider history needs explicit session alignment before feeding the strategy.
 
+**Update, 28 December 2026:** the legacy adapter described in the next two paragraphs was removed. `alphacouncil/execution/dhan_orders.py` replaces it and has no production address.
+
 The legacy `alphacouncil.execution.dhan_adapter.DhanExecutionAdapter` defaults to in-memory sandbox mode. Its `sandbox_mode=False` branch can submit and cancel real orders. The paper runtime and market data provider have no imports or call paths into that branch. Existing adapter tests exercise the sandbox and explicitly remove broker credentials when checking missing-credential behavior.
 
 The legacy adapter's duplicate check is opt-in, keyed by the supplied symbol spelling and limited to process memory. Live reconciliation counts positions and reports an empty discrepancy list without comparing orders to positions. A failed portfolio response can therefore look like an empty reconciled account. Emergency cancellation iterates only locally tracked IDs and suppresses broker exceptions. Its live bracket submission sends target and stop fields without using the stored entry or entry trigger, and its live code contains no request throttling. These execution paths were reviewed from source. The read-only provider owns data authentication, rate limits and recovery independently.
