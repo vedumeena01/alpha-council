@@ -206,6 +206,7 @@ export function RiskAndKillSwitchPanel({
       {/* Expanded view extras: Circuit Bands, Earnings Blackout, and Risk Audit Trail */}
       {!compact && (
         <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+          {risk.circuit_checks.length > 0 && (
           <div className="rounded-xl border border-slate-800 bg-[#0d131f] p-4">
             <div className="mb-3 flex items-center gap-2">
               <CalendarClock className="h-4 w-4 text-amber-400" />
@@ -213,11 +214,6 @@ export function RiskAndKillSwitchPanel({
                 Circuit Bands &amp; SEBI LODR 29 Earnings Guard
               </h3>
             </div>
-            {risk.circuit_checks.length === 0 ? (
-              <p className="text-xs text-slate-500">
-                Requires verified OHLCV bars to evaluate circuit bands.
-              </p>
-            ) : (
               <div className="overflow-x-auto">
                 <table className="w-full border-collapse text-left text-xs">
                   <thead>
@@ -269,16 +265,16 @@ export function RiskAndKillSwitchPanel({
                   </tbody>
                 </table>
               </div>
-            )}
           </div>
+          )}
 
           <div className="rounded-xl border border-slate-800 bg-[#0d131f] p-4">
             <h3 className="mb-3 text-sm font-bold text-white">
-              Kill Switch Cryptographic Audit Trail ({ks.audit_log.length})
+              Kill Switch Record ({ks.audit_log.length})
             </h3>
             {ks.audit_log.length === 0 ? (
               <p className="text-xs text-slate-500">
-                No kill switch or monthly reset audit records recorded yet.
+                The kill switch has not stopped trading in this account.
               </p>
             ) : (
               <div className="max-h-64 space-y-2 overflow-y-auto pr-1">

@@ -15,6 +15,7 @@ import sqlite3
 from typing import Protocol
 
 from alphacouncil.execution.dhan_orders import BrokerError, OrderStateUnknown
+from alphacouncil.execution.order_gate import OrderGate, Sent
 from alphacouncil.live.calendar import IST
 
 # Dhan's order states. MODIFIED is an open order whose terms changed.
@@ -61,8 +62,9 @@ def _utc_now() -> datetime:
 
 
 class BrokerBook:
-    def __init__(self, path: Path, broker: Broker, now: Callable[[], datetime] = _utc_now):
+    def __init__(self, path: Path, broker: Broker, gate: OrderGate, now: Callable[[], datetime] = _utc_now):
         self.broker = broker
+        self.gate = gate
         self.now = now
         self.synced: datetime | None = None
         self.differences: list[dict] = []
@@ -147,10 +149,12 @@ class BrokerBook:
             if known.request != request:
                 raise BrokerBlocked(f"{known.correlation_id} was already used for a different order")
             return known
-        problems = self.problems()
+        now = self.now()
+        sent = [Sent(o.created, o.request["securityId"], o.request["transactionType"]) for o in self.orders()]
+        problems = self.problems() + self.gate.refusals(request, sent, now)
         if problems:
             raise BrokerBlocked("; ".join(problems))
-        order = BrokerOrder(request["correlationId"], request, "SAVED", self.now())
+        order = BrokerOrder(request["correlationId"], request, "SAVED", now)
         self._save(order)
         try:
             order.order_id = self.broker.send(request)

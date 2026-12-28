@@ -1,7 +1,8 @@
-import { useMemo, useState } from 'react';
+import { Fragment, useMemo, useState } from 'react';
 import { History, Search } from 'lucide-react';
 import type { TradeHistoryRecord } from '../types/dashboard';
 import { formatInr, pnlColorClass } from '../utils/format';
+import { TradeStory } from './TradeStory';
 
 interface TradeHistoryPanelProps {
   trades: TradeHistoryRecord[];
@@ -17,6 +18,7 @@ export function TradeHistoryPanel({
   const [symbolFilter, setSymbolFilter] = useState('ALL');
   const [outcomeFilter, setOutcomeFilter] = useState<'ALL' | 'WIN' | 'LOSS'>('ALL');
   const [searchTerm, setSearchTerm] = useState('');
+  const [openTrade, setOpenTrade] = useState<string | null>(null);
 
   const uniqueSymbols = useMemo(
     () => ['ALL', ...Array.from(new Set(trades.map((t) => t.symbol))).sort()],
@@ -111,6 +113,8 @@ export function TradeHistoryPanel({
         </div>
       </div>
 
+      <p className="mb-2 text-xs text-slate-400">Select a trade to see how it went, from signal to result.</p>
+
       {/* Summary strip */}
       <div className="mb-3 flex flex-wrap gap-4 rounded-lg border border-slate-800/70 bg-[#090e18] px-3 py-2 font-mono text-xs">
         <span className="text-slate-400">
@@ -148,13 +152,18 @@ export function TradeHistoryPanel({
             </thead>
             <tbody className="divide-y divide-slate-800/60">
               {filtered.map((t) => (
+                <Fragment key={t.trade_id}>
                 <tr
-                  key={t.trade_id}
-                  onClick={() => onSelectSymbol(t.symbol)}
+                  onClick={() => {
+                    onSelectSymbol(t.symbol);
+                    setOpenTrade(openTrade === t.trade_id ? null : t.trade_id);
+                  }}
                   className="cursor-pointer transition hover:bg-slate-800/40"
                 >
                   <td className="py-2.5 pr-3 font-mono text-cyan-300">
-                    {t.trade_id}
+                    <button type="button" aria-expanded={openTrade === t.trade_id} className="hover:underline">
+                      {t.trade_id}
+                    </button>
                     {t.is_mock && (
                       <span className="ml-1.5 rounded bg-amber-500/20 px-1 text-[9px] font-bold text-amber-300">
                         MOCK
@@ -207,6 +216,14 @@ export function TradeHistoryPanel({
                     {t.realized_rrr >= 0 ? `+${t.realized_rrr.toFixed(2)}R` : `${t.realized_rrr.toFixed(2)}R`}
                   </td>
                 </tr>
+                {openTrade === t.trade_id && (
+                  <tr>
+                    <td colSpan={10} className="bg-[#090e18] px-4 py-4">
+                      <TradeStory trade={t} />
+                    </td>
+                  </tr>
+                )}
+                </Fragment>
               ))}
             </tbody>
           </table>

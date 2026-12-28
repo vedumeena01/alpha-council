@@ -16,6 +16,7 @@ from alphacouncil.data.provider import MarketDataAccessError, MarketDataError, M
 from alphacouncil.live.alerts import watch
 from alphacouncil.live.calendar import IST, NseCalendar
 from alphacouncil.live.config import LivePaperConfig
+from alphacouncil.live.drills import run_drills, save, show
 from alphacouncil.live.instruments import InstrumentListError, fetch_and_check
 from alphacouncil.live.ledger import PaperLedger
 from alphacouncil.live.readiness import assess, describe, load_drill
@@ -97,6 +98,9 @@ def main() -> int:
     momentum = commands.add_parser("momentum", help="Run the separate virtual account with the monthly momentum rule")
     picture = commands.add_parser("momentum-status", help="Read the momentum account")
     correction = commands.add_parser("momentum-correct", help="Record a bonus, split or dividend that prices do not show")
+    safety = commands.add_parser("drills", help="Break things on purpose and check that the engine reacts safely")
+    safety.add_argument("--out", type=Path, default=Path("paper_records/safety_drills.json"))
+    safety.add_argument("--pause", type=float, default=0.0, help="Seconds to wait after each drill, up to 5")
     for command in (run, check, alerts, keeper, momentum, instruments, readiness, recorder, player):
         command.add_argument("--config", type=Path, required=True, help="Local JSON with no credentials")
     for command in (run, telemetry, alerts, keeper, halt, resume, readiness, player, momentum, picture, correction):
@@ -126,7 +130,17 @@ def main() -> int:
     if args.command == "momentum-correct" and not (args.shares > 0 and abs(args.cash) < 1e9):
         parser.error("Use at least one share and an ordinary amount of cash")
 
+    if args.command == "drills" and not 0 <= args.pause <= 5:
+        parser.error("Pause for 0 to 5 seconds")
+
     try:
+        if args.command == "drills":
+            if hasattr(sys.stdout, "reconfigure"):  # A redirected Windows console may not know the rupee sign.
+                sys.stdout.reconfigure(errors="replace")
+            result = run_drills(show(args.pause))
+            save(result, args.out)
+            print(f"\n{result['passed']} of {result['total']} passed. Dhan was simulated, and no order left this computer.")
+            return 0 if result["passed"] == result["total"] else 1
         if args.command == "telemetry":
             payload = read_candles(args.db, args.candles) if args.candles else read_telemetry(args.db)
             print(json.dumps(payload, allow_nan=False))

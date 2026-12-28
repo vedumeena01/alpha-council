@@ -160,6 +160,8 @@ try {
     } elseif ($Mode -eq "Recorded") {
         $SourceQuery = "live"
         New-Item -ItemType Directory -Force "recorded_runs" | Out-Null
+        # The Dhan and Safety tab shows this result. A failed drill is shown there and does not stop the demo.
+        & $PythonExe -m alphacouncil.live drills
         $LiveDb = "recorded_runs/recorded_{0}.sqlite3" -f (Get-Date -Format "yyyyMMdd_HHmmss")
         Write-Host "[Alpha Council V2] Replaying recorded NSE prices, not a live market ($RecordedData -> $LiveDb)..." -ForegroundColor Cyan
         # Invariant formatting keeps the decimal point on machines with a decimal comma.

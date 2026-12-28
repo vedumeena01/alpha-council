@@ -13,6 +13,7 @@ def main() -> None:
     parser.add_argument("--db", default=os.getenv("ALPHACOUNCIL_DB_PATH", "paper_replay.sqlite3"))
     parser.add_argument("--live-db", default=os.getenv("ALPHACOUNCIL_LIVE_DB_PATH", "live_paper.sqlite3"))
     parser.add_argument("--momentum-db", default=os.getenv("ALPHACOUNCIL_MOMENTUM_DB_PATH", "momentum_paper.sqlite3"))
+    parser.add_argument("--drills", default=os.getenv("ALPHACOUNCIL_DRILLS_PATH", "paper_records/safety_drills.json"))
     parser.add_argument("--equity", type=float, default=float(os.getenv("ALPHACOUNCIL_REPLAY_EQUITY", "100000")))
     parser.add_argument("--seed", type=int, default=int(os.getenv("ALPHACOUNCIL_REPLAY_SEED", "42")))
     parser.add_argument("--bars", type=int, default=int(os.getenv("ALPHACOUNCIL_REPLAY_BARS", "150")))
@@ -26,6 +27,7 @@ def main() -> None:
         db_path=args.db,
         live_db_path=args.live_db,
         momentum_db_path=args.momentum_db,
+        drills_path=args.drills,
         equity=args.equity,
         seed=args.seed,
         bars=args.bars,

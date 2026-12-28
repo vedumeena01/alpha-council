@@ -483,9 +483,15 @@ describe('Alpha Council V2 Dashboard', () => {
     expect(screen.getByText('SIM-TRD-001')).toBeInTheDocument();
     expect(screen.queryByText('SIM-TRD-002')).not.toBeInTheDocument();
 
+    // Open one trade to read how it went
+    fireEvent.click(screen.getByText('SIM-TRD-001'));
+    expect(screen.getByRole('list', { name: /How the .* trade went/ })).toHaveTextContent(/Signal.*Bought.*Sold.*Result/);
+    fireEvent.click(screen.getByText('SIM-TRD-001'));
+    expect(screen.queryByRole('list', { name: /How the .* trade went/ })).not.toBeInTheDocument();
+
     // Switch to Risk & Kill Switch tab and verify deep risk section renders
     fireEvent.click(screen.getByRole('button', { name: 'Risk & Kill Switch' }));
-    expect(screen.getByText(/Kill Switch Cryptographic Audit Trail/i)).toBeInTheDocument();
+    expect(screen.getByText(/Kill Switch Record/i)).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Terminal Overview' }));
 
     // Switch to Mock Preview and verify explicit mock labeling
@@ -1176,6 +1182,7 @@ describe('Alpha Council V2 Dashboard', () => {
     expect(screen.getByTestId('engine-stage-risk')).toHaveTextContent('1 passed');
     expect(screen.getByText(/stop ₹980.00, target ₹1,050.00/)).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Recorded Market' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Mock Preview' })).not.toBeInTheDocument();
     expect(screen.getByTestId('poll-toggle-button')).not.toHaveTextContent('LIVE');
     expect(screen.queryByTestId('live-session-status-card')).not.toBeInTheDocument();
   });

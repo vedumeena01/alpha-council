@@ -21,7 +21,7 @@ from urllib.request import HTTPRedirectHandler, Request, build_opener
 from alphacouncil.live.calendar import IST
 from alphacouncil.live.config import LivePaperConfig
 from alphacouncil.live.ledger import LiveState, Order
-from alphacouncil.live.store import open_read_only
+from alphacouncil.live.store import open_read_only, stop_file
 
 SANDBOX_URL = "https://sandbox.dhan.co/v2"
 _MAX_RESPONSE = 4 * 1024 * 1024
@@ -205,7 +205,10 @@ def main() -> int:
         broker = SandboxBroker(os.getenv("DHAN_SANDBOX_CLIENT_ID", ""), os.getenv("DHAN_SANDBOX_TOKEN", ""))
         # Imported here because the order book uses this module's requests and errors.
         from alphacouncil.execution.broker_book import BrokerBook
-        with closing(BrokerBook(args.db.with_name(args.db.name + ".sandbox"), broker)) as book:
+        from alphacouncil.execution.order_gate import GateLimits, LastPrice, OrderGate
+        quotes = {ids[symbol]: LastPrice(quote.price, quote.trade_at) for symbol, quote in state.quotes.items() if symbol in ids}
+        gate = OrderGate(GateLimits(max_order_value=0.2 * config.initial_capital), quotes.get, stop_file(args.db).exists)
+        with closing(BrokerBook(args.db.with_name(args.db.name + ".sandbox"), broker, gate)) as book:
             book.sync()
             for symbol, order in state.orders.items():
                 book.place(entry_request(order, ids[symbol], broker.client_id))

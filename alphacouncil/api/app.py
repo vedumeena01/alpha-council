@@ -11,6 +11,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from alphacouncil.api.contracts import TelemetrySourceAdapter
+from alphacouncil.api.dhan_view import read_dhan
 from alphacouncil.api.reader import (
     CheckpointReadError,
     CheckpointValidationError,
@@ -49,6 +50,7 @@ def create_app(
     telemetry_adapter: Optional[TelemetrySourceAdapter] = None,
     live_db_path: Optional[str] = None,
     momentum_db_path: Optional[str] = None,
+    drills_path: Optional[str] = None,
 ) -> FastAPI:
     """Builds the strictly read-only FastAPI app for Alpha Council V2."""
     env_cfg = ReplayConfig.from_env()
@@ -290,6 +292,13 @@ def create_app(
     def get_momentum() -> dict:
         """The separate virtual account with the monthly momentum rule."""
         return read_momentum(momentum_db)
+
+    drills = Path(drills_path or os.getenv("ALPHACOUNCIL_DRILLS_PATH", "paper_records/safety_drills.json"))
+
+    @application.get("/api/dhan", tags=["DhanHQ"])
+    def get_dhan() -> dict:
+        """The Dhan requests for the engine's orders, the state of each connection, and the last safety drills."""
+        return read_dhan(Path(config.live_db_path), drills)
 
     dist_root = static_dir if static_dir is not None else FRONTEND_DIST
     assets_dir = dist_root / "assets"
