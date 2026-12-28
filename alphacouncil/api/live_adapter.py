@@ -20,6 +20,7 @@ from alphacouncil.api.errors import (
     sqlite_has_table,
 )
 from alphacouncil.api.mock_data import build_symbol_chart_payload, scan_signals_for_universe
+from alphacouncil.api.engine_view import build_engine
 from alphacouncil.api.schemas import (
     ActivePositionItem,
     BotActivityLogItem,
@@ -225,16 +226,21 @@ class LiveTelemetryAdapter:
     ) -> DashboardSnapshotResponse:
         now_iso = str(tel["last_checked_utc"])
         safety_raw = dict(tel["safety"])
+        recording = tel.get("recording")
+        prefix = "REC" if recording else "LIVE"
         safety = SafetyMetadata(
             read_only=True,
             real_money_trading_enabled=False,
-            execution_mode="REAL_MARKET_PAPER",
-            data_source="REAL_MARKET_PAPER_RUNTIME",
+            execution_mode=contract.execution_mode,
+            data_source="RECORDED_MARKET_RUNTIME" if recording else "REAL_MARKET_PAPER_RUNTIME",
             is_mock=False,
             is_synthetic_replay=False,
             is_simulation=True,
             mode_label=str(safety_raw.get("mode_label") or "PAPER TRADING • DHAN MARKET DATA"),
             safety_notice=(
+                "RECORDED NSE PRICES REPLAYED ON A SIMULATED CLOCK • NOT LIVE • "
+                "REAL-MONEY EXECUTION PERMANENTLY DISABLED"
+            ) if recording else (
                 "REAL-MARKET PAPER RUNTIME TELEMETRY (DhanHQ V2) • "
                 "READ-ONLY SQLITE READER • REAL-MONEY EXECUTION PERMANENTLY DISABLED"
             ),
@@ -281,7 +287,7 @@ class LiveTelemetryAdapter:
             open_risk_inr = round(shares * max(0.0, (current_price or entry_price) - stop_now), 2)
             active_positions.append(
                 ActivePositionItem(
-                    trade_id=f"LIVE-POS-{int(order['order_id']):03d}",
+                    trade_id=f"{prefix}-POS-{int(order['order_id']):03d}",
                     symbol=sym,
                     sector=str(setup["sector"]),
                     entry_date=entry_dt_ist.isoformat(),
@@ -378,7 +384,7 @@ class LiveTelemetryAdapter:
             realized_rrr = round(net_pnl / alloc_risk, 2) if alloc_risk > 0 else 0.0
             trades.append(
                 TradeHistoryItem(
-                    trade_id=f"LIVE-TRD-{int(order['order_id']):03d}",
+                    trade_id=f"{prefix}-TRD-{int(order['order_id']):03d}",
                     symbol=str(setup["symbol"]),
                     sector=str(setup["sector"]),
                     entry_date=entry_dt_ist.isoformat(),
@@ -409,7 +415,7 @@ class LiveTelemetryAdapter:
                     gap_slippage_inr=0.0,
                     holding_period_days=max(0, (exit_dt_ist - entry_dt_ist).days),
                     is_simulation=True,
-                    simulation_environment="REAL_MARKET_PAPER",
+                    simulation_environment=contract.execution_mode,
                     is_closed=True,
                     is_mock=False,
                 )
@@ -652,16 +658,38 @@ class LiveTelemetryAdapter:
             else []
         )
 
+        # A held or waiting stock follows the plan it was bought on, not the zone found today.
+        plans = {o.symbol: (o.limit_price, o.stop_loss, o) for o in pending_orders}
+        plans |= {p.symbol: (p.entry_price, p.current_stop_loss, p) for p in active_positions}
+        for index, signal in enumerate(signals):
+            if signal.symbol not in plans:
+                continue
+            entry, stop, item = plans[signal.symbol]
+            price = signal.current_price
+            held = isinstance(item, ActivePositionItem)
+            signals[index] = signal.model_copy(update={
+                "signal_status": "IN_POSITION" if held else "PENDING_ORDER",
+                "proximal_line": round(entry, 2), "stop_loss": round(stop, 2), "target_price": item.target_price,
+                "trade_score": item.trade_score, "freshness_score": item.freshness_score,
+                "strength_score": item.strength_score, "base_score": item.base_score,
+                "sector_support_active": item.sector_support_active,
+                "distance_to_entry_pct": round((price - entry) / price * 100, 2) if price else None,
+                "rationale": (
+                    f"Holding {item.shares} shares since {item.entry_date}." if held
+                    else f"Limit order for {item.shares} shares waiting since {item.placed_date}."
+                ),
+            })
+
         hb_status = contract.process_heartbeat_status
         feed_status = contract.feed_status
         session_open = bool(tel.get("session_open", False))
         checkpoint_activity: CheckpointActivity = (
             "RECENTLY_UPDATED"
-            if hb_status == "ALIVE" and session_open and feed_status == "LIVE_FEED_FRESH"
-            else ("IDLE_OR_PAUSED" if hb_status == "ALIVE" else "UNAVAILABLE")
+            if hb_status == "ALIVE" and session_open and feed_status in ("LIVE_FEED_FRESH", "RECORDED_PRICES")
+            else {"ALIVE": "IDLE_OR_PAUSED", "COMPLETED": "COMPLETED"}.get(hb_status, "UNAVAILABLE")
         )
         warnings: List[str] = []
-        if not marks_fresh and active_positions:
+        if not marks_fresh and active_positions and recording is None:
             warnings.append(
                 "Market marks are not currently fresh; open positions show last committed Dhan quote."
             )
@@ -689,11 +717,11 @@ class LiveTelemetryAdapter:
             fingerprint_db=contract.runtime_instance_id,
             fingerprint_expected=contract.runtime_instance_id,
             fingerprint_verified=True,
-            replay_cursor_index=0,
-            replay_total_bars=0,
+            replay_cursor_index=recording["sessions_done"] if recording else 0,
+            replay_total_bars=recording["sessions"] if recording else 0,
             replay_warmup_bars=WARMUP_BARS,
-            replay_completed=False,
-            is_replay_mode=False,
+            replay_completed=bool(recording and recording["finished"]),
+            is_replay_mode=recording is not None,
             checkpoint_revision=contract.checkpoint_revision,
             checkpoint_activity=checkpoint_activity,
             checkpoint_activity_inferred=False,
@@ -719,7 +747,7 @@ class LiveTelemetryAdapter:
             halted_sessions=1 if is_halted else 0,
             symbols=symbols_list,
             market_data_provider=contract.market_data_provider,
-            broker_adapter_status="DISABLED (Real-Market Paper Runtime — SQLite Execution Only)",
+            broker_adapter_status="DISABLED (Paper engine: orders are virtual and stay in SQLite)",
             last_checked_utc=now_iso,
             warnings=warnings,
             safety=safety,
@@ -756,6 +784,7 @@ class LiveTelemetryAdapter:
             signals=signals,
             risk=risk_panel,
             logs=logs,
+            engine=build_engine(tel, active_positions, pending_orders, trades),
             default_chart_symbol=default_sym,
             charts_available=symbols_list,
         )
@@ -772,6 +801,7 @@ class LiveTelemetryAdapter:
         kill_switch: KillSwitchStatus,
         market_error: Optional[str],
     ) -> List[BotActivityLogItem]:
+        source = tel["safety"]["data_source"]
         hb_iso = contract.process_heartbeat_utc.isoformat()
         events: List[BotActivityLogItem] = [
             BotActivityLogItem(
@@ -792,12 +822,12 @@ class LiveTelemetryAdapter:
                     f"Feed {contract.feed_status} | ExchangeTick={tel.get('last_market_tick_utc') or '—'} | "
                     f"Receipt={tel.get('market_data_received_utc') or '—'}"
                 ),
-                source="REAL_MARKET_PAPER_RUNTIME",
+                source=source,
                 is_mock=False,
             )
         ]
 
-        if market_error or contract.feed_status != "LIVE_FEED_FRESH":
+        if market_error or contract.feed_status not in ("LIVE_FEED_FRESH", "RECORDED_PRICES", "REPLAY_COMPLETED"):
             events.append(
                 BotActivityLogItem(
                     id=f"LIVE-FEED-{contract.checkpoint_revision}",
@@ -812,7 +842,7 @@ class LiveTelemetryAdapter:
                     symbol=None,
                     title=f"Market Data Status: {contract.feed_status}",
                     message=market_error or f"Stream state: {tel.get('stream_state')}",
-                    source="REAL_MARKET_PAPER_RUNTIME",
+                    source=source,
                     is_mock=False,
                 )
             )
@@ -828,7 +858,7 @@ class LiveTelemetryAdapter:
                     symbol=None,
                     title=f"Kill Switch {kill_switch.status_label}",
                     message=kill_switch.action_taken,
-                    source="REAL_MARKET_PAPER_RUNTIME",
+                    source=source,
                     is_mock=False,
                 )
             )
@@ -847,7 +877,7 @@ class LiveTelemetryAdapter:
                         f"{p.symbol} {p.shares} sh @ ₹{p.entry_price:,.2f} | "
                         f"SL ₹{p.current_stop_loss:,.2f} | Tgt ₹{p.target_price:,.2f}"
                     ),
-                    source="REAL_MARKET_PAPER_RUNTIME",
+                    source=source,
                     is_mock=False,
                 )
             )
@@ -866,7 +896,7 @@ class LiveTelemetryAdapter:
                         f"BUY LIMIT {o.shares} sh @ ₹{o.limit_price:,.2f} | "
                         f"SL ₹{o.stop_loss:,.2f} | Tgt ₹{o.target_price:,.2f}"
                     ),
-                    source="REAL_MARKET_PAPER_RUNTIME",
+                    source=source,
                     is_mock=False,
                 )
             )
@@ -890,7 +920,7 @@ class LiveTelemetryAdapter:
                         f"Order #{ord_obj['order_id']} {status} | {int(ord_obj['shares'])} sh @ "
                         f"Limit ₹{float(setup['limit_price']):,.2f}"
                     ),
-                    source="REAL_MARKET_PAPER_RUNTIME",
+                    source=source,
                     is_mock=False,
                 )
             )
@@ -909,7 +939,7 @@ class LiveTelemetryAdapter:
                         f"{t.symbol} {t.shares} sh: ₹{t.entry_price:,.2f} -> ₹{t.exit_price:,.2f} | "
                         f"Net P&L ₹{t.net_pnl_inr:+,.2f} (Friction ₹{t.total_friction_inr:,.2f})"
                     ),
-                    source="REAL_MARKET_PAPER_RUNTIME",
+                    source=source,
                     is_mock=False,
                 )
             )

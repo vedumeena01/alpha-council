@@ -58,7 +58,7 @@ export function ConnectionAndLogsPanel({
 
   const isConnected = !isStale && connection.connection_status === 'CONNECTED';
   const isMock = !isStale && connection.connection_status === 'MOCK_PREVIEW';
-  const isRealMarketMode = !isMock && connection.activity_source === 'PROCESS_HEARTBEAT';
+  const isRealMarketMode = !isMock && connection.activity_source === 'PROCESS_HEARTBEAT' && !connection.is_replay_mode;
   const badgeLabel = isStale
     ? 'RECONNECTING (STALE)'
     : isRealMarketMode
@@ -118,7 +118,8 @@ export function ConnectionAndLogsPanel({
                     : 'Replay Cursor Progress'}
                 </span>
                 <span className="text-cyan-300">
-                  {connection.replay_cursor_index} / {connection.replay_total_bars} bars (
+                  {connection.replay_cursor_index} / {connection.replay_total_bars}{' '}
+                  {connection.activity_source === 'PROCESS_HEARTBEAT' ? 'sessions' : 'bars'} (
                   {progressPct}%)
                 </span>
               </div>

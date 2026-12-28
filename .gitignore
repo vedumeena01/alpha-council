@@ -42,6 +42,8 @@ update_consolidated.py
 # Local paper accounts and credentials
 *.paper.local.json
 alerts.jsonl
+recorded_runs/
+*.recording.json
 *.sqlite3
 *.sqlite3-wal
 *.sqlite3-shm

@@ -1142,6 +1142,44 @@ describe('Alpha Council V2 Dashboard', () => {
     expect(window.location.search).toContain('source=mock');
   });
 
+  it('shows recorded prices as a replay with the engine stages, and never as live', async () => {
+    const snap = makeSnapshot(false);
+    snap.safety.execution_mode = 'RECORDED_MARKET_REPLAY';
+    snap.safety.data_source = 'RECORDED_MARKET_RUNTIME';
+    snap.safety.mode_label = 'RECORDED MARKET DATA • REPLAY • PAPER ONLY';
+    snap.connection.activity_source = 'PROCESS_HEARTBEAT';
+    snap.connection.process_heartbeat_status = 'ALIVE';
+    snap.connection.market_data_freshness = 'RECORDED_PRICES';
+    snap.connection.replay_cursor_index = 5;
+    snap.connection.replay_total_bars = 60;
+    snap.engine = {
+      session: '2026-09-01',
+      strategy_version: 'abc123',
+      stages: [
+        { key: 'prices', label: 'Prices', value: '10/10', detail: 'stocks with a fresh price', status: 'OK' },
+        { key: 'risk', label: 'Risk check', value: '1 passed', detail: '1 blocked by limits', status: 'OK' },
+      ],
+      decisions: [
+        { symbol: 'INFY', decision: 'ORDER_PLACED', reason: 'Buy 3 shares at ₹1,000.00, stop ₹980.00, target ₹1,050.00, score 7.0/7.' },
+      ],
+      recording: {
+        source: 'test prices', price_path: 'daily open, high, low and close',
+        first_session: '2026-08-25', last_session: '2026-11-20', sessions: 60, sessions_done: 5, finished: false,
+      },
+    };
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) =>
+      new Response(JSON.stringify(String(input).includes('/api/charts/') ? makeChart() : snap), { status: 200 })));
+    window.history.replaceState(null, '', '/?source=live');
+
+    render(<App />);
+    expect(await screen.findByTestId('recording-notice')).toHaveTextContent(/not live.*day 5 of 60/i);
+    expect(screen.getByTestId('engine-stage-risk')).toHaveTextContent('1 passed');
+    expect(screen.getByText(/stop ₹980.00, target ₹1,050.00/)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Recorded Market' })).toBeInTheDocument();
+    expect(screen.getByTestId('poll-toggle-button')).not.toHaveTextContent('LIVE');
+    expect(screen.queryByTestId('live-session-status-card')).not.toBeInTheDocument();
+  });
+
   it('never presents the previous source or a lost connection as live', async () => {
     let liveFails = true;
     const fetchMock = vi.fn(async (input: RequestInfo | URL) => {

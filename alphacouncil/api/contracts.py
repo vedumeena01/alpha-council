@@ -96,14 +96,14 @@ class RealMarketRuntimeTelemetryContract(BaseModel):
     """
 
     contract_version: Literal[1] = 1
-    execution_mode: Literal["REAL_MARKET_PAPER"] = "REAL_MARKET_PAPER"
+    execution_mode: Literal["REAL_MARKET_PAPER", "RECORDED_MARKET_REPLAY"] = "REAL_MARKET_PAPER"
     read_only: Literal[True] = True
     real_money_trading_enabled: Literal[False] = False
     is_simulation: Literal[True] = True
     checkpoint_revision: str
     runtime_instance_id: str
     process_heartbeat_utc: datetime
-    process_heartbeat_status: Literal["ALIVE", "STALE", "OFFLINE"]
+    process_heartbeat_status: Literal["ALIVE", "STALE", "OFFLINE", "COMPLETED"]
     market_data_provider: str
     feed_status: Literal[
         "LIVE_FEED_FRESH",
@@ -111,6 +111,8 @@ class RealMarketRuntimeTelemetryContract(BaseModel):
         "FEED_UNAVAILABLE",
         "ACCESS_ERROR",
         "RATE_LIMITED",
+        "RECORDED_PRICES",
+        "REPLAY_COMPLETED",
     ]
     feed_error: Optional[str] = None
     last_market_tick_utc: Optional[datetime] = None

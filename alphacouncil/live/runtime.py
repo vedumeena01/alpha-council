@@ -22,6 +22,10 @@ from alphacouncil.live.strategy import StrategyHistory, prepare_history, scan_en
 from alphacouncil.live.version import STRATEGY_VERSION
 
 
+class RecordedAccountError(Exception):
+    """A replay database was opened for live prices."""
+
+
 def utc_now() -> datetime:
     return datetime.now(timezone.utc)
 
@@ -48,6 +52,16 @@ class FeedFailure:
 
 
 FeedEvent = TickReceived | HistoryReady | FeedFailure
+
+
+def load_symbol(
+    candles: list[DailyCandle], config: LivePaperConfig, symbol: str, previous: date,
+) -> tuple[list[DailyCandle], date | None, StrategyHistory | None]:
+    """Return adjusted candles, the date of an unchecked price gap, and the history if it is usable."""
+    actions = config.corporate_actions.get(symbol, {})
+    series = adjust_candles(candles, actions)
+    gap = unchecked_gap(series, actions)
+    return series, gap, prepare_history(series, symbol, previous) if gap is None else None
 
 
 class SessionFeed:
@@ -89,12 +103,11 @@ class SessionFeed:
                 for symbol in tuple(pending):
                     if self.stop.is_set():
                         return
-                    actions = self.config.corporate_actions.get(symbol, {})
                     try:
-                        series = adjust_candles(self.provider.history(symbol, start, self.day), actions)
-                        gap = unchecked_gap(series, actions)
-                        if gap is None:
-                            history[symbol] = prepare_history(series, symbol, self.previous)
+                        series, gap, ready = load_symbol(
+                            self.provider.history(symbol, start, self.day), self.config, symbol, self.previous)
+                        if ready is not None:
+                            history[symbol] = ready
                     except (MarketDataAccessError, MarketDataRateLimited):
                         raise
                     except MarketDataError as exc:  # One unusable stock must not stop the others.
@@ -184,6 +197,7 @@ class LivePaperRuntime:
         state.session_halted = state.monthly_frozen
         state.session = day
         state.evaluated.clear()
+        state.decisions.clear()
         state.skipped.clear()
         for symbol, order in tuple(state.orders.items()):
             age = self.calendar.elapsed_sessions(order.placed_at.astimezone(IST).date(), day)
@@ -279,20 +293,28 @@ class LivePaperRuntime:
             history = self._history[symbol]
             state.evaluated.add(symbol)
             if symbol in state.positions or symbol in state.orders:
+                state.decisions[symbol] = "IN_POSITION" if symbol in state.positions else "ORDER_WAITING"
                 continue
             state.last_strategy_evaluation_at = now
             price = state.quotes[symbol].price
             if self._ex_date(symbol, state.session):
                 state.skipped[symbol] = "EX_DATE"
+                state.decisions[symbol] = "PAUSED"
                 continue
             if is_large_gap(history.bars[-1].close, price) and (
                 1 not in self._factors(symbol, state.history_as_of, state.session)
             ):
                 state.skipped[symbol] = f"CHECK_PRICE_GAP_{state.session.isoformat()}"
+                state.decisions[symbol] = "PAUSED"
                 continue
             setup = scan_entry(symbol, history, equity, state.session, support[symbol])
-            if setup is not None and price > setup.stop_loss:
-                self.ledger.stage(state, setup, history, now)
+            if setup is None:
+                state.decisions[symbol] = "NO_SETUP"
+            elif price <= setup.stop_loss:
+                state.decisions[symbol] = "PRICE_BELOW_STOP"
+            else:
+                staged = self.ledger.stage(state, setup, history, now)
+                state.decisions[symbol] = "ORDER_PLACED" if staged else "RISK_LIMIT"
 
     def _cancel_on_risk_halt(self, state: LiveState, now: datetime, orders: list[OrderResult]) -> None:
         if state.session_halted:
@@ -417,6 +439,8 @@ class LivePaperRuntime:
         self.state = state
 
     def run(self, provider: MarketDataProvider, stop: Event) -> None:
+        if self.state.recording is not None:
+            raise RecordedAccountError("This account replays recorded prices. Use another database for live paper trading")
         feed = None
         worker_session = None
         try:

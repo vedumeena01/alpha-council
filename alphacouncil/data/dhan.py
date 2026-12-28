@@ -27,6 +27,7 @@ from alphacouncil.data.provider import (
 )
 
 _HISTORY_URL = "https://api.dhan.co/v2/charts/historical"
+_INTRADAY_URL = "https://api.dhan.co/v2/charts/intraday"
 _FEED_URL = "wss://api-feed.dhan.co"
 _IST = timezone(timedelta(hours=5, minutes=30))
 _HISTORY_COLUMNS = ("timestamp", "open", "high", "low", "close", "volume")
@@ -61,7 +62,7 @@ def _retry_delay(header: str | None) -> float:
     return 1.0
 
 
-def _candles(payload: object, symbol: str, start: date, end: date) -> list[DailyCandle]:
+def _columns(payload: object) -> list[list]:
     if not isinstance(payload, dict):
         raise InvalidMarketData("Expected a Dhan historical data object")
     columns = [payload.get(name) for name in _HISTORY_COLUMNS]
@@ -69,10 +70,28 @@ def _candles(payload: object, symbol: str, start: date, end: date) -> list[Daily
         raise InvalidMarketData("Dhan historical response is missing OHLCV arrays")
     if len({len(column) for column in columns}) != 1:
         raise InvalidMarketData("Dhan historical arrays have different lengths")
+    return columns
 
+
+def _minute_candles(payload: object, symbol: str, day: date, last: date) -> list[tuple[int, DailyCandle]]:
+    result = []
+    for timestamp, *values in zip(*_columns(payload)):
+        # Dhan documents the epoch as a number and has served whole seconds as floats.
+        if type(timestamp) not in (int, float) or timestamp <= 0 or timestamp != int(timestamp):
+            raise InvalidMarketData("Dhan candle timestamp must be positive Unix seconds")
+        session = datetime.fromtimestamp(int(timestamp), _IST).date()
+        if not day <= session <= last:
+            continue
+        if result and timestamp <= result[-1][0]:
+            raise InvalidMarketData("Dhan minute candles are out of sequence")
+        result.append((int(timestamp), DailyCandle(symbol, session, *values)))
+    return result
+
+
+def _candles(payload: object, symbol: str, start: date, end: date) -> list[DailyCandle]:
     previous = None
     result = []
-    for timestamp, open_, high, low, close, volume in zip(*columns):
+    for timestamp, open_, high, low, close, volume in zip(*_columns(payload)):
         if type(timestamp) is not int or timestamp <= 0:
             raise InvalidMarketData("Dhan candle timestamp must be positive Unix seconds")
         try:
@@ -169,9 +188,24 @@ class DhanMarketDataProvider:
         }
         return _candles(self._request_history(payload), symbol, start, end)
 
-    def _request_history(self, payload: dict) -> object:
+    def intraday(self, symbol: str, day: date, last: date, minutes: int = 5) -> list[tuple[int, DailyCandle]]:
+        """Completed minute candles from `day` to `last`, both included, with their start time in epoch seconds."""
+        if symbol not in self._ids:
+            raise ValueError(f"Unknown Dhan symbol {symbol!r}")
+        if minutes not in (1, 5, 15, 25, 60) or not timedelta(0) <= last - day < timedelta(days=89):
+            raise ValueError("Dhan serves 1, 5, 15, 25 or 60 minute candles for up to 90 days per request")
+        if last >= datetime.now(_IST).date():
+            raise ValueError("Minute candles are recorded for completed sessions only")
+        payload = self._request_history({
+            "securityId": str(self._ids[symbol]), "exchangeSegment": "NSE_EQ", "instrument": "EQUITY",
+            "interval": str(minutes), "oi": False,
+            "fromDate": day.isoformat(), "toDate": (last + timedelta(days=1)).isoformat(),
+        }, _INTRADAY_URL)
+        return _minute_candles(payload, symbol, day, last)
+
+    def _request_history(self, payload: dict, url: str = _HISTORY_URL) -> object:
         request = Request(
-            _HISTORY_URL,
+            url,
             data=json.dumps(payload).encode(),
             headers={
                 "access-token": self._access_token,
