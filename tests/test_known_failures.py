@@ -256,6 +256,23 @@ def test_many_small_orders_cannot_spend_more_than_the_account(tmp_path):
     assert broker.sent == 6  # Each is worth ₹15,000.
 
 
+def test_a_share_that_gained_can_be_sold_but_never_more_than_was_bought(tmp_path):
+    """Found in our own review: a limit in rupees refused to sell a holding that had more than doubled."""
+    broker, clock, price = SimulatedDhan(), [NOW], [1000]
+    gate = OrderGate(GateLimits(max_order_value=20_000), lambda _: LastPrice(price[0], clock[0]), lambda: False)
+    with closing(BrokerBook(tmp_path / "orders.db", broker, gate, lambda: clock[0])) as book:
+        book.sync()
+        book.place(limit_request("AC-20261229-1", "BUY", 1594, "1", 20, 1000))
+        broker.fill(0, 20, 1000, "TRADED")
+        assert book.sync() == []
+        price[0] = 2100
+        with pytest.raises(BrokerBlocked, match="21 shares, and the engine has 20"):
+            book.place(limit_request("AC-20261229-2", "SELL", 1594, "1", 21, 2100))
+        assert book.place(limit_request("AC-20261229-3", "SELL", 1594, "1", 20, 2100)).status == "OPEN"
+        with pytest.raises(BrokerBlocked, match="the engine has 0"):  # The first sale is still open.
+            book.place(limit_request("AC-20261229-4", "SELL", 1594, "1", 20, 2100))
+
+
 # ---- Holdings
 
 def sandbox(monkeypatch, answers: dict) -> SandboxBroker:

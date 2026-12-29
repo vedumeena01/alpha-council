@@ -1,10 +1,11 @@
 """The engine against the local copy of Dhan, over real connections on this computer."""
 
 from contextlib import closing
-from datetime import date
+from datetime import date, datetime, timedelta, timezone
 import json
 from pathlib import Path
 from queue import Queue
+import socket
 import sys
 from threading import Event
 
@@ -15,7 +16,7 @@ pytest.importorskip("websockets")
 
 from alphacouncil.api.app import create_app
 from alphacouncil.data.dhan import DhanMarketDataProvider
-from alphacouncil.data.provider import DailyCandle, MarketDataAccessError
+from alphacouncil.data.provider import DailyCandle, MarketDataAccessError, TradeTick
 from alphacouncil.execution.dhan_orders import BrokerError, SandboxBroker, limit_request
 from alphacouncil.execution.local_dhan import CLIENT_ID, TOKEN, LocalDhan
 from alphacouncil.execution.order_updates import OrderUpdates, changed_order
@@ -23,6 +24,7 @@ from alphacouncil.live.config import LivePaperConfig
 from alphacouncil.live import files
 from alphacouncil.live.rehearsal import Rehearsal, rehearse
 from alphacouncil.live.replay import load_market
+from alphacouncil.live.runtime import TickReceived
 from alphacouncil.live.store import LiveStore
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -50,6 +52,8 @@ def test_ten_recorded_days_agree_on_both_sides(tmp_path):
     assert [stop["ok"] for stop in result["stops"]] == [True, True]
     view = TestClient(create_app(live_db_path=str(tmp_path / "account.sqlite3"), rehearsal_path=str(out))).get("/api/dhan").json()
     assert view["rehearsal"]["days_matched"] == 10 and view["sent"] is False
+    other = TestClient(create_app(live_db_path=str(tmp_path / "other.sqlite3"), rehearsal_path=str(out))).get("/api/dhan").json()
+    assert other["rehearsal"] is None  # The result of an earlier run is not this account's.
 
 
 def test_a_share_difference_is_counted(tmp_path):
@@ -60,6 +64,44 @@ def test_a_share_difference_is_counted(tmp_path):
         show.copy.held[1594] = 7
         show._compare()
         assert (show.counts["days_matched"], show.counts["days_different"]) == (0, 1)
+
+
+@pytest.fixture
+def show(tmp_path):
+    market = load_market(ROOT / "alphacouncil/data/real_cache", CONFIG.security_ids)
+    with closing(LiveStore(tmp_path / "account.sqlite3", CONFIG)) as store, closing(
+        Rehearsal(market, store, CONFIG, 2, tmp_path, tmp_path / "out.json")
+    ) as running:
+        yield running
+
+
+def test_prices_sent_while_the_connection_is_down_arrive_later(show):
+    """After a sleeping laptop or a frozen window, the first prices found no reader and the demo stopped."""
+    at = show.clock = datetime.now(timezone.utc).replace(microsecond=0)
+    event = TickReceived(TradeTick("INFY", at, 1500.0), at)
+    show.copy.cut()
+    assert [found.tick.price for found in show._through_dhan([event])] == [1500.0]
+    for connection in list(show.copy._feeds):
+        connection.socket.shutdown(socket.SHUT_RDWR)  # The copy has not noticed this break yet.
+    later = at + timedelta(seconds=1)
+    show.clock = later
+    assert [found.tick.price for found in show._through_dhan([TickReceived(TradeTick("INFY", later, 1501.0), later)])] == [1501.0]
+
+
+def test_the_order_limit_grows_with_the_account(show):
+    """An account that gained 4% planned a larger order than the fixed limit allowed, and the demo stopped."""
+    show.bot.state.peak_equity = 2 * CONFIG.initial_capital
+    show._cycle(show.clock, [])
+    assert show.gate.limits.max_order_value == pytest.approx(0.42 * CONFIG.initial_capital)
+
+
+def test_a_company_proxy_does_not_stand_in_the_way(tmp_path, monkeypatch):
+    for name in ("http_proxy", "https_proxy", "all_proxy", "ws_proxy"):
+        monkeypatch.setenv(name, "http://127.0.0.1:9")
+        monkeypatch.setenv(name.upper(), "http://127.0.0.1:9")
+    market = load_market(ROOT / "alphacouncil/data/real_cache", CONFIG.security_ids)
+    with closing(LiveStore(tmp_path / "account.sqlite3", CONFIG)) as store:
+        assert rehearse(market, store, CONFIG, 1, tmp_path, tmp_path / "out.json", 0, Event())["finished"]
 
 
 def test_a_result_file_that_cannot_be_replaced_does_not_stop_the_run(tmp_path, monkeypatch):

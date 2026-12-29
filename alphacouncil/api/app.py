@@ -11,7 +11,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from alphacouncil.api.contracts import TelemetrySourceAdapter
-from alphacouncil.api.dhan_view import read_dhan
+from alphacouncil.api.dhan_view import read_dhan, uses_dhan
 from alphacouncil.api.method_view import read_method
 from alphacouncil.api.reader import (
     CheckpointReadError,
@@ -306,7 +306,7 @@ def create_app(
     @application.get("/api/method", tags=["Method"])
     def get_method() -> dict:
         """The rules of the main engine, its limits, its price sources and its result on past prices."""
-        return read_method()
+        return read_method(uses_dhan(Path(config.live_db_path)))
 
     dist_root = static_dir if static_dir is not None else FRONTEND_DIST
     assets_dir = dist_root / "assets"

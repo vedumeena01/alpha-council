@@ -37,6 +37,8 @@ CONNECTIONS = [
     {"name": "Fixed internet address", "state": MISSING, "detail": "Dhan needs a registered static IP for orders. This means a small server."},
     {"name": "Real orders", "state": MISSING, "detail": "Left out on purpose. The program has no address for them."},
 ]
+_PRICES_IN_USE = {
+    "name": "Daily candles and live prices", "state": BUILT, "detail": "In use. This paper account has received prices from Dhan."}
 
 
 def _orders(path: Path) -> list[dict]:
@@ -72,10 +74,22 @@ def _drills(path: Path) -> dict | None:
         return None
 
 
-def _rehearsal(path: Path) -> dict | None:
-    """The last run through the local copy of Dhan."""
+def uses_dhan(path: Path) -> bool:
+    """Whether this paper account has received prices from Dhan itself, and not from a recording."""
+    try:
+        with closing(open_read_only(path)) as db:
+            state = LiveState.model_validate_json(db.execute("SELECT state FROM live_checkpoint WHERE id=1").fetchone()[0])
+    except (sqlite3.Error, OSError, ValueError, TypeError):
+        return False
+    return state.recording is None and bool(state.quotes)
+
+
+def _rehearsal(path: Path, account: str) -> dict | None:
+    """The run of this paper account through the local copy of Dhan. The file may be left from an earlier run."""
     try:
         result = read_json(path)
+        if result["account"] != account:
+            return None
         return {
             "at": str(result["at"]), "finished": result["finished"] is True,
             **{name: int(result[name]) for name in _COUNTS},
@@ -90,8 +104,9 @@ def read_dhan(db: Path, drills: Path, rehearsal: Path) -> dict:
         orders, problem = _orders(db), None
     except (sqlite3.Error, OSError, ValueError, KeyError, TypeError):
         orders, problem = [], "The paper account could not be read"
+    connections = [_PRICES_IN_USE, *CONNECTIONS[1:]] if uses_dhan(db) else CONNECTIONS
     return {
         "endpoint": "POST /v2/super/orders", "sent": False, "orders": orders, "problem": problem,
-        "limits": LIMITS, "connections": CONNECTIONS, "drills": _drills(drills),
-        "rehearsal": _rehearsal(rehearsal),
+        "limits": LIMITS, "connections": connections, "drills": _drills(drills),
+        "rehearsal": _rehearsal(rehearsal, db.name),
     }

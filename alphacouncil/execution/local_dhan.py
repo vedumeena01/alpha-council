@@ -213,6 +213,10 @@ class LocalDhan:
         with self._joined:
             return self._joined.wait_for(lambda: self.subscriptions >= count, seconds)
 
+    def wait_for_reader(self, seconds: float) -> bool:
+        with self._joined:
+            return self._joined.wait_for(lambda: bool(self._feeds), seconds)
+
     def publish(self, trades: list[tuple[int, float, int]]) -> None:
         """Send trades as (security, price, epoch second), several packets to a message as Dhan does."""
         with self._lock:

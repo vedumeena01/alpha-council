@@ -33,7 +33,7 @@ def _demo_prices() -> str:
     return f"{stocks} stocks, {rows:,} daily candles, {min(days)} to {max(days)}"
 
 
-def read_method() -> dict:
+def read_method(dhan_used: bool = False) -> dict:
     risk, stop = PreTradeRiskEngine(), IntradayKillSwitch()
     exposure = LivePaperConfig.model_fields["max_exposure_pct"].default
     try:
@@ -63,8 +63,10 @@ def read_method() -> dict:
              "limit": "One candle a day. The path inside a day is assumed, always the unfavourable side first."},
             {"name": "Research on new rules", "source": "NSE daily files", "used": True, "size": "Prices since 2010",
              "limit": "Kept on the owner's computer, not part of this program."},
-            {"name": "Daily candles and live trades", "source": "DhanHQ", "used": False, "size": "Not used yet",
-             "limit": "The connection is built and has run only against a local copy of Dhan."},
+            {"name": "Daily candles and live trades", "source": "DhanHQ", "used": dhan_used,
+             "size": "In use by this paper account" if dhan_used else "Not used yet",
+             "limit": "The prices of the running account come from here. Orders stay virtual." if dhan_used
+             else "The connection is built. This account has not received prices from Dhan."},
         ],
         "result": {
             "period": "464 sessions, 7 January 2025 to 20 November 2026",

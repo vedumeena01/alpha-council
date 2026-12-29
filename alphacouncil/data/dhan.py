@@ -15,7 +15,7 @@ from threading import Lock
 from time import monotonic, sleep, time
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode, urlsplit
-from urllib.request import HTTPRedirectHandler, Request, build_opener
+from urllib.request import HTTPRedirectHandler, OpenerDirector, ProxyHandler, Request, build_opener
 
 from alphacouncil.data.provider import (
     DailyCandle,
@@ -57,13 +57,18 @@ class _RejectRedirects(HTTPRedirectHandler):
         return None
 
 
+def opener(address: str) -> OpenerDirector:
+    """Follow no redirects. A company proxy cannot reach this computer, so a local address goes around it."""
+    return build_opener(_RejectRedirects(), *([ProxyHandler({})] if on_this_computer(address) else []))
+
+
 def renew_token(client_id: str, token: str) -> str:
     """Exchange a working Dhan Web token for one that lasts another 24 hours. An expired token cannot be renewed."""
     request = Request(_RENEW_URL, headers={
         "access-token": token, "dhanClientId": client_id, "Accept": "application/json",
     })
     try:
-        with build_opener(_RejectRedirects()).open(request, timeout=_TIMEOUT) as response:
+        with opener(_RENEW_URL).open(request, timeout=_TIMEOUT) as response:
             answer = json.loads(response.read(65_536))
     except HTTPError as exc:
         exc.close()
@@ -224,7 +229,7 @@ class DhanMarketDataProvider:
         self._stream_lock = Lock()
         self._next_history_at = 0.0
         self._cooldown_until = 0.0
-        self._http = build_opener(_RejectRedirects())
+        self._http = opener(self._api_url)
 
     def history(self, symbol: str, start: date, end: date) -> list[DailyCandle]:
         if symbol not in self._ids:
@@ -330,6 +335,7 @@ class DhanMarketDataProvider:
             with connect(
                 f"{self._feed_url}?{query}", open_timeout=_TIMEOUT, close_timeout=2,
                 max_size=_MAX_MESSAGE_BYTES, logger=_WIRE_LOG,
+                proxy=None if on_this_computer(self._feed_url) else True,
             ) as socket:
                 yield socket
         except InvalidStatus as exc:

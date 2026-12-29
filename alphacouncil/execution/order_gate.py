@@ -79,10 +79,9 @@ class OrderGate:
         if side == "BUY" and self._stopped():  # A sale reduces risk, so the stop sign does not block it.
             found.append("The stop sign is set, so no purchase may go out")
         value = request["quantity"] * request["price"]
-        # A share that gained is worth more than it cost, and the size limit must not trap it in the account.
-        largest = limits.max_order_value * (1 if side == "BUY" else 2)
-        if not value <= largest:
-            found.append(f"The order is worth {_rupees(value)}, above the limit of {_rupees(largest)}")
+        # The order book limits a sale to the shares that were bought. A limit in rupees could trap a share that gained.
+        if side == "BUY" and not value <= limits.max_order_value:
+            found.append(f"The order is worth {_rupees(value)}, above the limit of {_rupees(limits.max_order_value)}")
 
         last = self._last_price(int(security))
         if last is None or not (isfinite(last.price) and last.price > 0):

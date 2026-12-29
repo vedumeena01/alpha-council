@@ -98,7 +98,8 @@ def test_gate_limits_cannot_be_looser_than_dhans(bad):
 
 
 def test_the_dhan_page_shows_requests_and_never_a_client_id(tmp_path):
-    from alphacouncil.api.dhan_view import read_dhan
+    from alphacouncil.api.dhan_view import read_dhan, uses_dhan
+    from alphacouncil.api.method_view import read_method
     empty = read_dhan(tmp_path / "none.sqlite3", tmp_path / "none.json", tmp_path / "none.json")
     assert empty["orders"] == [] and empty["drills"] is None and empty["problem"] is None and empty["sent"] is False
     with drills.engine(tmp_path) as rig:
@@ -107,6 +108,10 @@ def test_the_dhan_page_shows_requests_and_never_a_client_id(tmp_path):
         rig.cycle(2, INFY=99, SBIN=110)
         drills.save(drills.run_drills(drills=drills.DRILLS[-2:]), tmp_path / "drills.json")
         view = read_dhan(rig.path, tmp_path / "drills.json", tmp_path / "none.json")
+    # The account received live prices, so neither page may say that Dhan's prices are unused.
+    assert view["connections"][0]["state"] == "BUILT" and empty["connections"][0]["state"] == "NEEDS_ACCESS"
+    assert read_method(uses_dhan(rig.path))["data"][-1]["used"] is True
+    assert read_method(uses_dhan(tmp_path / "none.sqlite3"))["data"][-1]["used"] is False
     assert [(order["symbol"], order["status"]) for order in view["orders"]] == [("SBIN", "WAITING"), ("INFY", "FILLED")]
     body = view["orders"][0]["body"]
     assert body["securityId"] == "3045" and body["stopLossPrice"] < body["price"] < body["targetPrice"]

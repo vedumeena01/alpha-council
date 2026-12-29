@@ -16,9 +16,9 @@ from pathlib import Path
 import re
 import sqlite3
 from urllib.error import HTTPError, URLError
-from urllib.request import HTTPRedirectHandler, Request, build_opener
+from urllib.request import Request
 
-from alphacouncil.data.dhan import on_this_computer
+from alphacouncil.data.dhan import on_this_computer, opener
 from alphacouncil.live.calendar import IST
 from alphacouncil.live.config import LivePaperConfig
 from alphacouncil.live.ledger import LiveState, Order
@@ -114,11 +114,6 @@ def reconcile(
     ]
 
 
-class _RejectRedirects(HTTPRedirectHandler):
-    def redirect_request(self, req, fp, code, msg, headers, newurl):
-        return None
-
-
 def _error_code(error: HTTPError) -> str:
     """Dhan's short error code. The free text beside it is not repeated."""
     try:
@@ -144,7 +139,7 @@ class SandboxBroker:
             raise BrokerError("Set DHAN_SANDBOX_CLIENT_ID and DHAN_SANDBOX_TOKEN from Dhan Cloud")
         self.client_id = client_id
         self._token = token
-        self._http = build_opener(_RejectRedirects())
+        self._http = opener(address)
 
     def _call(self, method: str, path: str, body: dict | None = None) -> object:
         request = Request(self._address + path, method=method, data=None if body is None else json.dumps(body).encode(), headers={
@@ -237,7 +232,8 @@ def main() -> int:
         from alphacouncil.execution.broker_book import BrokerBook
         from alphacouncil.execution.order_gate import GateLimits, LastPrice, OrderGate
         quotes = {ids[symbol]: LastPrice(quote.price, quote.trade_at) for symbol, quote in state.quotes.items() if symbol in ids}
-        gate = OrderGate(GateLimits(max_order_value=0.2 * config.initial_capital, max_day_value=config.initial_capital), quotes.get, stop_file(args.db).exists)
+        limits = GateLimits(max_order_value=0.2 * state.peak_equity, max_day_value=state.peak_equity)
+        gate = OrderGate(limits, quotes.get, stop_file(args.db).exists)
         with closing(BrokerBook(args.db.with_name(args.db.name + ".sandbox"), broker, gate)) as book:
             book.sync()
             for symbol, order in state.orders.items():

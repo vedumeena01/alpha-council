@@ -50,7 +50,7 @@ class OrderUpdates:
         wait = 1
         while not self._stop.is_set():
             try:
-                with connect(self._address, open_timeout=10, close_timeout=2, logger=_WIRE_LOG) as socket:
+                with connect(self._address, open_timeout=10, close_timeout=2, logger=_WIRE_LOG, proxy=None) as socket:
                     socket.send(self._login)
                     self.connected.set()
                     while not self._stop.is_set():

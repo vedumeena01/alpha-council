@@ -6,7 +6,7 @@ and comes back as an order update. After each day the engine's shares must equal
 One price connection is cut on purpose. At the end, both stop switches are tested.
 """
 
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from contextlib import closing
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
@@ -30,6 +30,7 @@ from alphacouncil.live.runtime import TickReceived
 from alphacouncil.live.store import LiveStore
 
 _WAIT = 10  # Real seconds for one answer from the copy.
+_SILENCE = 5 * 3600  # A frozen window or a sleeping laptop is no feed failure here. Below 5.5 hours, see the clock check in dhan.py.
 
 
 @dataclass(frozen=True)
@@ -67,6 +68,7 @@ class Rehearsal(Replay):
         self.ids = market.security_ids
         self.names = {number: symbol for symbol, number in self.ids.items()}
         self.out = out
+        self.account = store.name
         self.clock = datetime.now(timezone.utc)
         self.counts = dict.fromkeys(("prices", "orders", "fills", "updates", "cuts", "days_matched", "days_different"), 0)
         self.stops: list[dict] = []
@@ -76,16 +78,14 @@ class Rehearsal(Replay):
         self.copy = LocalDhan({self.ids[symbol]: candles for symbol, candles in market.daily.items()})
         try:
             self.provider = DhanMarketDataProvider(
-                self.ids, client_id=CLIENT_ID, access_token=TOKEN, stale_after=60, history_requests_per_second=5,
+                self.ids, client_id=CLIENT_ID, access_token=TOKEN, stale_after=_SILENCE, history_requests_per_second=5,
                 local_copy=(self.copy.api, self.copy.feed), clock=lambda: self.clock.timestamp())
             self._read_history(market)
             super().__init__(market, store, config, sessions)
             self.bot.ledger = self.ledger = _Ledger(config)
             self.broker = SandboxBroker(CLIENT_ID, TOKEN, self.copy.api)
-            limits = GateLimits(max_order_value=0.21 * config.initial_capital, max_day_value=config.initial_capital)
-            self.book = BrokerBook(
-                folder / "orders.sqlite3", self.broker,
-                OrderGate(limits, self.last.get, lambda: self.bot.state.operator_stop), lambda: self.clock)
+            self.gate = OrderGate(self._limits(), self.last.get, lambda: self.bot.state.operator_stop)
+            self.book = BrokerBook(folder / "orders.sqlite3", self.broker, self.gate, lambda: self.clock)
             self.updates = OrderUpdates(self.copy.updates, CLIENT_ID, TOKEN, self.updated.put)
             Thread(target=self._listen, daemon=True, name="rehearsal-prices").start()
             if not (self.updates.connected.wait(_WAIT) and self.copy.wait_for_subscription(1, _WAIT)):
@@ -93,6 +93,11 @@ class Rehearsal(Replay):
         except BaseException:
             self.copy.close()
             raise
+
+    def _limits(self) -> GateLimits:
+        """The engine plans up to 20% of the account for one stock, so the limits must grow with the account."""
+        value = float(self.bot.state.peak_equity)
+        return GateLimits(max_order_value=0.21 * value, max_day_value=value)
 
     def close(self) -> None:
         self.updates.close()
@@ -133,19 +138,32 @@ class Rehearsal(Replay):
             at = int(tick.timestamp.timestamp())
             trades.append((self.ids[tick.symbol], rounding(round(tick.price * 100, 4)) / 100, at))
             times[tick.symbol, at] = event.received_at
-        self.copy.publish(trades)
         found = []
-        for _ in trades:
-            try:
-                tick = self.ticks.get(timeout=_WAIT)
-            except Empty:
-                raise ReplayError("A price did not arrive through the local copy of Dhan") from None
-            if isinstance(tick, Exception):
-                raise ReplayError(f"The price connection failed: {tick}")
+        for tick in self._deliver(trades):
             self.last[self.ids[tick.symbol]] = LastPrice(tick.price, tick.timestamp)
             found.append(TickReceived(tick, times[tick.symbol, int(tick.timestamp.timestamp())]))
         self.counts["prices"] += len(found)
         return found
+
+    def _deliver(self, trades: list[tuple[int, float, int]]) -> Iterator[TradeTick]:
+        """Send prices until all have arrived. A connection lost meanwhile only costs a repeat, as the reader skips doubles."""
+        for wait in (2, 2, _WAIT):
+            if not self.copy.wait_for_reader(_WAIT):
+                break
+            self.copy.publish(trades)
+            while trades:
+                try:
+                    tick = self.ticks.get(timeout=wait)
+                except Empty:
+                    break
+                if isinstance(tick, Exception):
+                    raise ReplayError(f"The price connection failed: {tick}")
+                key = self.ids[tick.symbol], int(tick.timestamp.timestamp())
+                trades = [trade for trade in trades if (trade[0], trade[2]) != key]
+                yield tick
+            if not trades:
+                return
+        raise ReplayError("A price did not arrive through the local copy of Dhan")
 
     def _cycle(self, now: datetime, events: list, *, stopping: bool = False) -> None:
         self.clock = now.astimezone(timezone.utc)
@@ -153,6 +171,7 @@ class Rehearsal(Replay):
         if prices:
             events = [event for event in events if not isinstance(event, TickReceived)] + self._through_dhan(prices)
         super()._cycle(now, events, stopping=stopping)
+        self.gate.limits = self._limits()
         deals, self.ledger.deals = self.ledger.deals, []
         for deal in deals:
             self._send(deal)
@@ -211,7 +230,7 @@ class Rehearsal(Replay):
     def save(self, finished: bool) -> dict:
         state: LiveState = self.bot.state
         result = {
-            "at": datetime.now(timezone.utc).isoformat(), "finished": finished, "sessions": len(self.days),
+            "account": self.account, "at": datetime.now(timezone.utc).isoformat(), "finished": finished, "sessions": len(self.days),
             "sessions_done": state.recording.sessions_done, **self.counts, "requests": self.copy.requests, "stops": self.stops,
         }
         # The counts are only for display. A missed save must not stop the run, and the next day saves them again.

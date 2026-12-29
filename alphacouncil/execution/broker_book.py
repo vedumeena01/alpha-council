@@ -22,6 +22,7 @@ from alphacouncil.live.calendar import IST
 _OPEN = {"TRANSIT": "OPEN", "PENDING": "OPEN", "MODIFIED": "OPEN", "PART_TRADED": "PART_TRADED"}
 _FINAL = {"TRADED", "REJECTED", "CANCELLED", "EXPIRED"}
 _UNCLEAR = ("SAVED", "UNKNOWN")  # The order may or may not exist at the broker.
+_MAY_FILL = (*_UNCLEAR, "OPEN", "PART_TRADED")
 _GONE_AFTER = timedelta(seconds=60)
 _SYNC_LIMIT = timedelta(seconds=60)
 
@@ -126,6 +127,17 @@ class BrokerBook:
             held[int(order.request["securityId"])] += order.filled * (1 if order.request["transactionType"] == "BUY" else -1)
         return {key: count for key, count in held.items() if count}
 
+    def _too_many(self, request: dict) -> list[str]:
+        """A sale may only cover shares that the engine bought and is not already selling."""
+        security = request["securityId"]
+        selling = sum(
+            order.request["quantity"] - order.filled for order in self.orders()
+            if order.request["transactionType"] == "SELL" and order.request["securityId"] == security and order.status in _MAY_FILL)
+        free = self.shares().get(int(security), 0) - selling
+        if request["transactionType"] == "BUY" or request["quantity"] <= free:
+            return []
+        return [f"The sale is for {request['quantity']} shares, and the engine has {max(free, 0)} to sell"]
+
     def problems(self) -> list[str]:
         """Every reason not to send a new order. An empty list means the engine and the broker agree."""
         found = []
@@ -153,7 +165,7 @@ class BrokerBook:
         sent = [Sent(
             o.created, o.request["securityId"], o.request["transactionType"], o.request["quantity"] * o.request["price"],
         ) for o in self.orders()]
-        problems = self.problems() + self.gate.refusals(request, sent, now)
+        problems = self.problems() + self._too_many(request) + self.gate.refusals(request, sent, now)
         if problems:
             raise BrokerBlocked("; ".join(problems))
         order = BrokerOrder(request["correlationId"], request, "SAVED", now)
