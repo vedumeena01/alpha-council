@@ -138,6 +138,9 @@ try {
     $SourceQuery = "auto"
     if ($Mode -in "RealMarket", "Record") {
         $SourceQuery = "live"
+        if (($LiveConfig -eq "alpha.paper.local.json") -and (-not (Test-Path $LiveConfig))) {
+            Copy-Item "config/live-account.json" $LiveConfig  # Your own copy. Git ignores it.
+        }
         if (-not (Test-Path $LiveConfig)) {
             throw "Live config file not found: $LiveConfig"
         }

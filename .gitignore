@@ -6,7 +6,7 @@ __pycache__/
 .Python
 build/
 develop-eggs/
-dist/
+/dist/
 downloads/
 eggs/
 .eggs/
@@ -63,7 +63,6 @@ Thumbs.db
 
 # Frontend & Local Runtime Artifacts
 frontend/node_modules/
-frontend/dist/
 *.tsbuildinfo
 *.sqlite3
 *.sqlite

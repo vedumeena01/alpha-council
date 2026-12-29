@@ -297,7 +297,7 @@ class Store:
     def commit(self, account: Account, value: DayValue | None = None, decision: Decision | None = None) -> None:
         with self.db:
             for table, rows in (("trades", account.trades), ("events", account.events)):
-                self.db.executemany(f"INSERT INTO {table} (payload) VALUES (?)", ((row.model_dump_json(),) for row in rows))
+                self.db.executemany(f"INSERT INTO {table} (payload) VALUES (?)", ((row.model_dump_json(),) for row in rows))  # nosec B608
             if value is not None:
                 self.db.execute("INSERT INTO equity VALUES (?, ?)", (value.session.isoformat(), value.model_dump_json()))
             if decision is not None:
