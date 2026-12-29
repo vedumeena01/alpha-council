@@ -26,5 +26,20 @@ export interface DhanView {
   problem: string | null;
   limits: { name: string; dhan: string; engine: string }[];
   connections: DhanConnection[];
+  rehearsal: {
+    at: string;
+    finished: boolean;
+    sessions: number;
+    sessions_done: number;
+    prices: number;
+    orders: number;
+    fills: number;
+    updates: number;
+    cuts: number;
+    days_matched: number;
+    days_different: number;
+    requests: number;
+    stops: { name: string; ok: boolean; detail: string }[];
+  } | null;
   drills: { at: string; seconds: number; passed: number; total: number; drills: SafetyDrill[] } | null;
 }

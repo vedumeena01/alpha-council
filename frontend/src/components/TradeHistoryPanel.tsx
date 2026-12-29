@@ -55,7 +55,7 @@ export function TradeHistoryPanel({
         <div className="flex flex-wrap items-center gap-2">
           <History className="h-4 w-4 text-sky-400" />
           <h2 className="text-sm font-bold text-white">
-            Closed Paper Trade Journal ({filtered.length}/{trades.length})
+            Closed Virtual Trades ({filtered.length}/{trades.length})
           </h2>
           <span
             className={`rounded px-2 py-0.5 font-mono text-[10px] font-semibold ${
@@ -131,7 +131,7 @@ export function TradeHistoryPanel({
 
       {filtered.length === 0 ? (
         <div className="rounded-lg border border-dashed border-slate-800 py-8 text-center text-xs text-slate-500">
-          No closed paper trades match the current filters.
+          No closed trades match the current filters.
         </div>
       ) : (
         <div className="overflow-x-auto">

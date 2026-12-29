@@ -150,7 +150,9 @@ class BrokerBook:
                 raise BrokerBlocked(f"{known.correlation_id} was already used for a different order")
             return known
         now = self.now()
-        sent = [Sent(o.created, o.request["securityId"], o.request["transactionType"]) for o in self.orders()]
+        sent = [Sent(
+            o.created, o.request["securityId"], o.request["transactionType"], o.request["quantity"] * o.request["price"],
+        ) for o in self.orders()]
         problems = self.problems() + self.gate.refusals(request, sent, now)
         if problems:
             raise BrokerBlocked("; ".join(problems))
@@ -229,6 +231,8 @@ class BrokerBook:
                 # Day orders leave the book overnight. A fill missed before that shows up as a share difference.
                 order.status = "EXPIRED"
                 self._save(order)
+            elif order.status in ("OPEN", "PART_TRADED"):
+                self.unreadable[order.correlation_id] = "the broker's list no longer shows this open order"
         ours = {order.correlation_id for order in journal}
         for key in by_correlation.keys() - ours:
             if key.startswith("AC-"):

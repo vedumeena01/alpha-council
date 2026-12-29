@@ -28,7 +28,8 @@ export type NavTab =
   | 'risk'
   | 'logs'
   | 'momentum'
-  | 'dhan';
+  | 'dhan'
+  | 'method';
 
 export type FreshnessLevel = 'FRESH' | 'AGING' | 'STALE';
 
@@ -58,6 +59,7 @@ const NAV_TABS: { id: NavTab; label: string }[] = [
   { id: 'risk', label: 'Risk & Kill Switch' },
   { id: 'logs', label: 'Logs & Connection' },
   { id: 'dhan', label: 'DhanHQ & Safety' },
+  { id: 'method', label: 'Rules & Data' },
   { id: 'momentum', label: 'Momentum Account' },
 ];
 
@@ -378,7 +380,7 @@ export function SafetyBanner({
                 </span>
               </div>
               <p className="text-xs text-slate-400">
-                Market data → scan → score → risk check → paper order → exit
+                Market data → scan → score → risk check → virtual order → exit
               </p>
             </div>
           </div>
@@ -408,7 +410,7 @@ export function SafetyBanner({
                   mode === 'auto'
                     ? 'Auto-select active Real Market DB or Synthetic Replay SQLite'
                     : mode === 'live'
-                      ? 'Real Market Paper Trading (DhanHQ live telemetry SQLite)'
+                      ? 'Virtual orders on real or recorded market prices'
                       : mode === 'sqlite'
                         ? 'Synthetic Replay SQLite checkpoint'
                         : 'Clearly labeled Mock Preview fixture';
@@ -477,7 +479,8 @@ export function SafetyBanner({
           className="mt-3 flex gap-1 overflow-x-auto pb-0.5"
           aria-label="Dashboard sections"
         >
-          {NAV_TABS.map((tab) => {
+          {/* A recorded run has no momentum account, so its tab would be empty. */}
+          {NAV_TABS.filter((tab) => tab.id !== 'momentum' || !isRecorded).map((tab) => {
             const active = activeTab === tab.id;
             return (
               <button

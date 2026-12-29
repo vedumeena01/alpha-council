@@ -750,7 +750,7 @@ class LiveTelemetryAdapter:
             halted_sessions=1 if is_halted else 0,
             symbols=symbols_list,
             market_data_provider=contract.market_data_provider,
-            broker_adapter_status="DISABLED (Paper engine: orders are virtual and stay in SQLite)",
+            broker_adapter_status="None. Orders are virtual and stay on this computer",
             last_checked_utc=now_iso,
             warnings=warnings,
             safety=safety,

@@ -9,6 +9,7 @@ from pathlib import Path
 import signal
 import sqlite3
 import sys
+from tempfile import TemporaryDirectory
 from threading import Event, Thread
 
 from alphacouncil.data.dhan import DhanMarketDataProvider
@@ -58,11 +59,18 @@ def diagnose(
 def replay(args: argparse.Namespace, config: LivePaperConfig, stop: Event) -> None:
     market = load_market(args.data, config.security_ids)
     config = config.model_copy(update={"security_ids": market.security_ids, "calendar": None})
+
+    def report(state) -> None:
+        print(f"{state.session} equity {store_equity(state, config):,.2f} "
+              f"holdings {len(state.positions)} orders {len(state.orders)}", flush=True)
+
     with closing(LiveStore(args.db, config)) as store:
-        Replay(market, store, config, args.sessions).run(args.seconds, stop, lambda state: print(
-            f"{state.session} equity {store_equity(state, config):,.2f} "
-            f"holdings {len(state.positions)} orders {len(state.orders)}", flush=True,
-        ))
+        if args.rehearsal is None:
+            Replay(market, store, config, args.sessions).run(args.seconds, stop, report)
+            return
+        from alphacouncil.live.rehearsal import rehearse
+        with TemporaryDirectory(ignore_cleanup_errors=True) as folder:
+            rehearse(market, store, config, args.sessions, Path(folder), args.rehearsal, args.seconds, stop, report)
 
 
 def store_equity(state, config: LivePaperConfig) -> float:
@@ -123,6 +131,8 @@ def main() -> int:
     recorder.add_argument("--minutes", type=int, default=5, choices=(1, 5, 15, 25, 60))
     player.add_argument("--data", type=Path, required=True, help="A recording, or a folder of cached daily candles")
     player.add_argument("--sessions", type=int, default=60)
+    player.add_argument("--rehearsal", type=Path, metavar="FILE", help=(
+        "Send every price and order through a local copy of Dhan, and save what happened in this file"))
     player.add_argument("--seconds", type=float, default=4.0, help="Real seconds per recorded session, up to 30")
     args = parser.parse_args()
     if args.command == "replay" and not (args.sessions > 0 and 0 <= args.seconds <= 30):
@@ -236,9 +246,9 @@ def main() -> int:
         parser.exit(3, f"{exc}\n")
     except sqlite3.OperationalError:  # A busy or full disk can recover, so the supervisor may try again.
         parser.exit(1, "The paper account database is not usable right now.\n")
-    except (OSError, ValueError, sqlite3.Error):
-        # Configuration validation may echo rejected input, including misplaced credentials.
-        parser.exit(CONFIG_ERROR, "Unable to open or validate the local paper configuration or database.\n")
+    except (OSError, ValueError, sqlite3.Error) as exc:
+        # Configuration validation may echo rejected input, including misplaced credentials. The type alone is safe.
+        parser.exit(CONFIG_ERROR, f"Unable to open or validate a local file, configuration or database ({type(exc).__name__}).\n")
 
 
 if __name__ == "__main__":

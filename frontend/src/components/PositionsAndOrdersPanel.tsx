@@ -26,7 +26,7 @@ export function PositionsAndOrdersPanel({
           <div className="flex items-center gap-2">
             <Briefcase className="h-4 w-4 text-emerald-400" />
             <h2 className="text-sm font-bold text-white">
-              Active Paper Positions ({positions.length})
+              Open Virtual Positions ({positions.length})
             </h2>
           </div>
           <span
@@ -42,7 +42,7 @@ export function PositionsAndOrdersPanel({
 
         {positions.length === 0 ? (
           <div className="rounded-lg border border-dashed border-slate-800 py-8 text-center text-xs text-slate-500">
-            No open paper positions at the current replay cursor.
+            No open positions right now.
           </div>
         ) : (
           <div className="overflow-x-auto">
@@ -139,7 +139,7 @@ export function PositionsAndOrdersPanel({
                 : 'bg-slate-800 text-amber-300'
             }`}
           >
-            {isMock ? 'MOCK ORDERS' : 'PAPER PROXIMAL LIMIT'}
+            {isMock ? 'MOCK ORDERS' : 'VIRTUAL LIMIT ORDERS'}
           </span>
         </div>
 
@@ -189,8 +189,8 @@ export function PositionsAndOrdersPanel({
                     </td>
                     <td className="py-2.5 pl-2 text-right font-mono text-[11px] text-slate-300">
                       {ord.sessions_remaining !== null
-                        ? `${ord.sessions_remaining}s left`
-                        : `${ord.expiry_bars}s`}
+                        ? `${ord.sessions_remaining} sessions left`
+                        : `${ord.expiry_bars} sessions`}
                     </td>
                   </tr>
                 ))}

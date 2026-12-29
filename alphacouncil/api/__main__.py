@@ -2,10 +2,13 @@
 
 import argparse
 import os
+from starlette.middleware.trustedhost import TrustedHostMiddleware
 import uvicorn
 
 from alphacouncil.api.app import create_app
 from alphacouncil.paper_runtime import DEFAULT_SYMBOLS
+
+_LOCAL = ("127.0.0.1", "localhost")
 
 
 def main() -> None:
@@ -14,6 +17,7 @@ def main() -> None:
     parser.add_argument("--live-db", default=os.getenv("ALPHACOUNCIL_LIVE_DB_PATH", "live_paper.sqlite3"))
     parser.add_argument("--momentum-db", default=os.getenv("ALPHACOUNCIL_MOMENTUM_DB_PATH", "momentum_paper.sqlite3"))
     parser.add_argument("--drills", default=os.getenv("ALPHACOUNCIL_DRILLS_PATH", "paper_records/safety_drills.json"))
+    parser.add_argument("--rehearsal", default=os.getenv("ALPHACOUNCIL_REHEARSAL_PATH", "paper_records/rehearsal.json"))
     parser.add_argument("--equity", type=float, default=float(os.getenv("ALPHACOUNCIL_REPLAY_EQUITY", "100000")))
     parser.add_argument("--seed", type=int, default=int(os.getenv("ALPHACOUNCIL_REPLAY_SEED", "42")))
     parser.add_argument("--bars", type=int, default=int(os.getenv("ALPHACOUNCIL_REPLAY_BARS", "150")))
@@ -28,11 +32,15 @@ def main() -> None:
         live_db_path=args.live_db,
         momentum_db_path=args.momentum_db,
         drills_path=args.drills,
+        rehearsal_path=args.rehearsal,
         equity=args.equity,
         seed=args.seed,
         bars=args.bars,
         symbols=symbols,
     )
+    if args.host in _LOCAL:
+        # Without this, a web page open in the same browser could point its own name here and read the account.
+        application.add_middleware(TrustedHostMiddleware, allowed_hosts=list(_LOCAL))
     uvicorn.run(application, host=args.host, port=args.port)
 
 

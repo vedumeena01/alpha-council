@@ -88,7 +88,7 @@ export function ConnectionAndLogsPanel({
               <Wifi className="h-4 w-4 text-emerald-400" />
             )}
             <h2 className="text-sm font-bold text-white">
-              Market Data &amp; Checkpoint Status
+              Prices &amp; Connection
             </h2>
           </div>
 
@@ -170,7 +170,9 @@ export function ConnectionAndLogsPanel({
             </div>
           )}
 
-          <dl className="grid grid-cols-1 gap-2 font-mono text-[11px] sm:grid-cols-2">
+          <details>
+            <summary className="cursor-pointer text-slate-400 hover:text-slate-200">Technical details</summary>
+          <dl className="mt-2 grid grid-cols-1 gap-2 font-mono text-[11px] sm:grid-cols-2">
             <div className="rounded-lg border border-slate-800/80 bg-[#090e18] p-2.5">
               <dt className="text-slate-500">API Connectivity &amp; Poll Freshness</dt>
               <dd className="mt-0.5 text-slate-200">
@@ -296,6 +298,7 @@ export function ConnectionAndLogsPanel({
               <dd className="mt-0.5 text-emerald-300">{connection.broker_adapter_status}</dd>
             </div>
           </dl>
+          </details>
 
           {(refreshError || connection.market_data_error) && (
             <div className="rounded-lg border border-rose-500/40 bg-rose-950/30 p-2.5 font-mono text-xs text-rose-200">
@@ -322,7 +325,7 @@ export function ConnectionAndLogsPanel({
           <div className="flex items-center gap-2">
             <FileText className="h-4 w-4 text-cyan-400" />
             <h2 className="text-sm font-bold text-white">
-              Bot Activity &amp; Audit Logs ({filteredLogs.length})
+              What the engine did ({filteredLogs.length})
             </h2>
           </div>
 

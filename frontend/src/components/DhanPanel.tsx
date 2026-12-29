@@ -125,6 +125,58 @@ function Drills({ drills }: Pick<DhanView, 'drills'>) {
   );
 }
 
+function Rehearsal({ rehearsal }: Pick<DhanView, 'rehearsal'>) {
+  if (!rehearsal) return null;
+  const count = (value: number) => value.toLocaleString('en-IN');
+  const { sessions_done: done, sessions } = rehearsal;
+  const facts = [
+    { value: count(rehearsal.prices), label: 'prices read from the WebSocket' },
+    { value: `${rehearsal.fills} of ${rehearsal.orders}`, label: 'orders filled at the copy' },
+    { value: `${rehearsal.updates} of ${rehearsal.orders}`, label: 'fills reported by an order update' },
+    { value: `${rehearsal.days_matched} of ${rehearsal.days_matched + rehearsal.days_different}`, label: 'days with equal shares on both sides' },
+    { value: String(rehearsal.cuts), label: 'price connection cut on purpose, and restored by the engine' },
+  ];
+  return (
+    <section className={CARD} aria-label="Local copy of Dhan">
+      <div className="flex flex-wrap items-baseline justify-between gap-2">
+        <h2 className="text-sm font-bold text-white">The full path, through a local copy of Dhan</h2>
+        <span className="text-xs text-slate-400">
+          {rehearsal.finished ? `Finished, ${sessions} days` : `Day ${done} of ${sessions}`}
+        </span>
+      </div>
+      <p className="mt-1 text-xs text-slate-400">
+        This demo runs through it. The copy follows Dhan&apos;s public documents and stays on this computer. It tests our side of
+        the connection, not Dhan&apos;s systems.
+      </p>
+      <dl className="mt-4 grid grid-cols-2 gap-x-6 gap-y-4 lg:grid-cols-5">
+        {facts.map((fact) => (
+          <div key={fact.label} className="flex flex-col-reverse justify-end">
+            <dt className="text-xs leading-snug text-slate-400">{fact.label}</dt>
+            <dd className="text-lg font-semibold tabular-nums text-white">{fact.value}</dd>
+          </div>
+        ))}
+      </dl>
+      {rehearsal.stops.length > 0 && (
+        <ul className="mt-4 grid grid-cols-1 gap-x-8 border-t border-slate-800 pt-2 lg:grid-cols-2">
+          {rehearsal.stops.map((stop) => (
+            <li key={stop.name} className="flex gap-2.5 py-2">
+              {stop.ok ? (
+                <Check className="mt-0.5 h-4 w-4 shrink-0 text-emerald-400" aria-label="Worked" />
+              ) : (
+                <X className="mt-0.5 h-4 w-4 shrink-0 text-rose-400" aria-label="Did not work" />
+              )}
+              <div>
+                <p className="text-sm font-medium text-slate-100">{stop.name}</p>
+                <p className="text-xs leading-relaxed text-slate-400">{stop.detail}</p>
+              </div>
+            </li>
+          ))}
+        </ul>
+      )}
+    </section>
+  );
+}
+
 export function DhanPanel() {
   const [view, setView] = useState<DhanView | null>(null);
   const [failed, setFailed] = useState(false);
@@ -204,6 +256,7 @@ export function DhanPanel() {
           </section>
         </div>
       </div>
+      <Rehearsal rehearsal={view.rehearsal} />
       <Drills drills={view.drills} />
     </div>
   );
