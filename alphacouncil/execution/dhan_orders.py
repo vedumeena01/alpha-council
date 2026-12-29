@@ -16,8 +16,9 @@ from pathlib import Path
 import re
 import sqlite3
 from urllib.error import HTTPError, URLError
-from urllib.request import HTTPRedirectHandler, Request, build_opener
+from urllib.request import Request
 
+from alphacouncil.data.dhan import on_this_computer, opener
 from alphacouncil.live.calendar import IST
 from alphacouncil.live.config import LivePaperConfig
 from alphacouncil.live.ledger import LiveState, Order
@@ -25,12 +26,15 @@ from alphacouncil.live.store import open_read_only, stop_file
 
 SANDBOX_URL = "https://sandbox.dhan.co/v2"
 _MAX_RESPONSE = 4 * 1024 * 1024
+_NO_HOLDINGS = "DH-1111"  # Dhan answers an account without shares with this error, not with an empty list.
 # NSE/CMTR/67133. Each band includes its upper price except the first.
 _TICKS = ((1_000, "0.05"), (5_000, "0.10"), (10_000, "0.50"), (20_000, "1"))
 
 
 class BrokerError(Exception):
     """The broker refused a request or returned something unusable."""
+
+    code = ""  # Dhan's own error code, when it sent one.
 
 
 class OrderStateUnknown(BrokerError):
@@ -110,43 +114,48 @@ def reconcile(
     ]
 
 
-class _RejectRedirects(HTTPRedirectHandler):
-    def redirect_request(self, req, fp, code, msg, headers, newurl):
-        return None
-
-
 def _error_code(error: HTTPError) -> str:
     """Dhan's short error code. The free text beside it is not repeated."""
     try:
         with error:
-            code = json.loads(error.read(65_536)).get("errorCode")
+            body = json.loads(error.read(65_536))
+            codes = body.get("errorCode"), body.get("internalErrorCode")
     except (AttributeError, OSError, HTTPException, ValueError, RecursionError):
         return ""
-    return f", {code}" if isinstance(code, str) and re.fullmatch(r"[A-Z]{2}-?[0-9]{3,4}", code) else ""
+    return next((c for c in codes if isinstance(c, str) and re.fullmatch(r"[A-Z]{2}-?[0-9]{3,4}", c)), "")
 
 
 class SandboxBroker:
-    """Dhan's test environment. It needs a sandbox token from Dhan Cloud, never a production one."""
+    """Dhan's test environment. It needs a sandbox token from Dhan Cloud, never a production one.
 
-    def __init__(self, client_id: str, token: str):
+    `address` can only point to the sandbox or to a copy of Dhan on this computer.
+    """
+
+    def __init__(self, client_id: str, token: str, address: str = SANDBOX_URL):
+        if address != SANDBOX_URL and not on_this_computer(address):
+            raise BrokerError("Orders may only go to Dhan's sandbox or to a copy on this computer")
+        self._address = address
         if any(not value or any(not 33 <= ord(c) <= 126 for c in value) for value in (client_id, token)):
             raise BrokerError("Set DHAN_SANDBOX_CLIENT_ID and DHAN_SANDBOX_TOKEN from Dhan Cloud")
         self.client_id = client_id
         self._token = token
-        self._http = build_opener(_RejectRedirects())
+        self._http = opener(address)
 
     def _call(self, method: str, path: str, body: dict | None = None) -> object:
-        request = Request(SANDBOX_URL + path, method=method, data=None if body is None else json.dumps(body).encode(), headers={
+        request = Request(self._address + path, method=method, data=None if body is None else json.dumps(body).encode(), headers={
             "access-token": self._token, "Content-Type": "application/json", "Accept": "application/json",
         })
         try:
             with self._http.open(request, timeout=10) as response:
                 raw = response.read(_MAX_RESPONSE + 1)
         except HTTPError as exc:
-            reason = f"HTTP {exc.code}{_error_code(exc)}"
+            code = _error_code(exc)
+            reason = f"HTTP {exc.code}" + (f", {code}" if code else "")
             if exc.code >= 500 and method != "GET":
                 raise OrderStateUnknown(f"Dhan sandbox failed ({reason})") from None
-            raise BrokerError(f"Dhan sandbox refused the request ({reason})") from None
+            refused = BrokerError(f"Dhan sandbox refused the request ({reason})")
+            refused.code = code
+            raise refused from None
         except (URLError, OSError, HTTPException):
             raise (BrokerError if method == "GET" else OrderStateUnknown)("Dhan sandbox did not answer") from None
         try:
@@ -178,8 +187,24 @@ class SandboxBroker:
             raise BrokerError("The order id has an unexpected format")
         self._call("DELETE", f"/orders/{order_id}")
 
+    def kill_switch(self, on: bool) -> str:
+        """Turn Dhan's own kill switch on or off. It refuses every new order for the day, whatever this program does."""
+        answer = self._call("POST", f"/killswitch?killSwitchStatus={'ACTIVATE' if on else 'DEACTIVATE'}")
+        status = answer.get("killSwitchStatus") if isinstance(answer, dict) else None
+        if not isinstance(status, str):
+            raise BrokerError("Dhan sandbox did not confirm the kill switch")
+        return status
+
+    def _holdings(self) -> list[dict]:
+        try:
+            return self._rows("/holdings")
+        except BrokerError as exc:
+            if exc.code == _NO_HOLDINGS:
+                return []
+            raise  # Any other failure says nothing about the shares, so it must not look like an empty account.
+
     def reconcile(self, expected: Mapping[int, int]) -> list[dict]:
-        return reconcile(expected, self._rows("/holdings"), self._rows("/positions"))
+        return reconcile(expected, self._holdings(), self._rows("/positions"))
 
 
 def _account(path: Path) -> tuple[LivePaperConfig, LiveState]:
@@ -207,7 +232,8 @@ def main() -> int:
         from alphacouncil.execution.broker_book import BrokerBook
         from alphacouncil.execution.order_gate import GateLimits, LastPrice, OrderGate
         quotes = {ids[symbol]: LastPrice(quote.price, quote.trade_at) for symbol, quote in state.quotes.items() if symbol in ids}
-        gate = OrderGate(GateLimits(max_order_value=0.2 * config.initial_capital), quotes.get, stop_file(args.db).exists)
+        limits = GateLimits(max_order_value=0.2 * state.peak_equity, max_day_value=state.peak_equity)
+        gate = OrderGate(limits, quotes.get, stop_file(args.db).exists)
         with closing(BrokerBook(args.db.with_name(args.db.name + ".sandbox"), broker, gate)) as book:
             book.sync()
             for symbol, order in state.orders.items():

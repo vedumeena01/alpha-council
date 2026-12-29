@@ -1,7 +1,8 @@
 """Read-only DhanHQ V2 daily candles and NSE equity ticker stream."""
 
-from collections.abc import Generator, Mapping, Sequence
+from collections.abc import Callable, Generator, Iterator, Mapping, Sequence
 from contextlib import contextmanager
+from dataclasses import replace
 from datetime import date, datetime, timedelta, timezone
 from email.utils import parsedate_to_datetime
 from http.client import HTTPException
@@ -13,8 +14,8 @@ from struct import Struct
 from threading import Lock
 from time import monotonic, sleep, time
 from urllib.error import HTTPError, URLError
-from urllib.parse import urlencode
-from urllib.request import HTTPRedirectHandler, Request, build_opener
+from urllib.parse import urlencode, urlsplit
+from urllib.request import HTTPRedirectHandler, OpenerDirector, ProxyHandler, Request, build_opener
 
 from alphacouncil.data.provider import (
     DailyCandle,
@@ -26,11 +27,11 @@ from alphacouncil.data.provider import (
     TradeTick,
 )
 
-_HISTORY_URL = "https://api.dhan.co/v2/charts/historical"
-_INTRADAY_URL = "https://api.dhan.co/v2/charts/intraday"
+_API_URL = "https://api.dhan.co/v2"
 _RENEW_URL = "https://api.dhan.co/v2/RenewToken"
 _FEED_URL = "wss://api-feed.dhan.co"
 _IST = timezone(timedelta(hours=5, minutes=30))
+_IST_AHEAD = timedelta(hours=5, minutes=30)
 _HISTORY_COLUMNS = ("timestamp", "open", "high", "low", "close", "volume")
 _HEADER = Struct("<BHBI")
 _TICKER = Struct("<BHBIfI")
@@ -38,6 +39,7 @@ _DISCONNECT = Struct("<BHBIH")
 _TIMEOUT = 10
 _MAX_SUBSCRIPTION = 100
 _MAX_HISTORY_BYTES = 8 * 1024 * 1024
+_MAX_MESSAGE_BYTES = 64 * 1024
 _LOG = logging.getLogger(__name__)
 
 # The WebSocket handshake carries credentials in its query string.
@@ -46,9 +48,18 @@ _WIRE_LOG.addHandler(logging.NullHandler())
 _WIRE_LOG.propagate = False
 
 
+def on_this_computer(address: str) -> bool:
+    return urlsplit(address).hostname == "127.0.0.1"
+
+
 class _RejectRedirects(HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         return None
+
+
+def opener(address: str) -> OpenerDirector:
+    """Follow no redirects. A company proxy cannot reach this computer, so a local address goes around it."""
+    return build_opener(_RejectRedirects(), *([ProxyHandler({})] if on_this_computer(address) else []))
 
 
 def renew_token(client_id: str, token: str) -> str:
@@ -57,7 +68,7 @@ def renew_token(client_id: str, token: str) -> str:
         "access-token": token, "dhanClientId": client_id, "Accept": "application/json",
     })
     try:
-        with build_opener(_RejectRedirects()).open(request, timeout=_TIMEOUT) as response:
+        with opener(_RENEW_URL).open(request, timeout=_TIMEOUT) as response:
             answer = json.loads(response.read(65_536))
     except HTTPError as exc:
         exc.close()
@@ -95,18 +106,23 @@ def _columns(payload: object) -> list[list]:
     return columns
 
 
+def _seconds(timestamp: object) -> int:
+    """Dhan documents the epoch as a number and has served whole seconds as decimals."""
+    if type(timestamp) not in (int, float) or not 0 < timestamp < 2**40 or timestamp != int(timestamp):
+        raise InvalidMarketData("Dhan candle timestamp must be positive Unix seconds")
+    return int(timestamp)
+
+
 def _minute_candles(payload: object, symbol: str, day: date, last: date) -> list[tuple[int, DailyCandle]]:
     result = []
-    for timestamp, *values in zip(*_columns(payload)):
-        # Dhan documents the epoch as a number and has served whole seconds as floats.
-        if type(timestamp) not in (int, float) or timestamp <= 0 or timestamp != int(timestamp):
-            raise InvalidMarketData("Dhan candle timestamp must be positive Unix seconds")
-        session = datetime.fromtimestamp(int(timestamp), _IST).date()
+    for raw, *values in zip(*_columns(payload)):
+        timestamp = _seconds(raw)
+        session = datetime.fromtimestamp(timestamp, _IST).date()
         if not day <= session <= last:
             continue
         if result and timestamp <= result[-1][0]:
             raise InvalidMarketData("Dhan minute candles are out of sequence")
-        result.append((int(timestamp), DailyCandle(symbol, session, *values)))
+        result.append((timestamp, DailyCandle(symbol, session, *values)))
     return result
 
 
@@ -114,10 +130,8 @@ def _candles(payload: object, symbol: str, start: date, end: date) -> list[Daily
     previous = None
     result = []
     for timestamp, open_, high, low, close, volume in zip(*_columns(payload)):
-        if type(timestamp) is not int or timestamp <= 0:
-            raise InvalidMarketData("Dhan candle timestamp must be positive Unix seconds")
         try:
-            session = datetime.fromtimestamp(timestamp, _IST).date()
+            session = datetime.fromtimestamp(_seconds(timestamp), _IST).date()
             candle = DailyCandle(symbol, session, open_, high, low, close, volume)
         except (OverflowError, OSError, ValueError):
             raise InvalidMarketData("Dhan candle fields are out of range") from None
@@ -126,6 +140,20 @@ def _candles(payload: object, symbol: str, start: date, end: date) -> list[Daily
         result.append(candle)
         previous = session
     return result
+
+
+def _packets(message: bytes | str) -> Iterator[bytes | str]:
+    """Split one WebSocket message. Dhan can put several packets in it and fill the rest with zeros."""
+    if not isinstance(message, bytes) or len(message) < _HEADER.size:
+        yield message  # The decoder explains what is wrong with it.
+        return
+    start = 0
+    while len(message) - start >= _HEADER.size:
+        length = _HEADER.unpack_from(message, start)[1]
+        if length < _HEADER.size:
+            return  # Padding. A length of zero would never move on to the next packet.
+        yield message[start:start + length]
+        start += length
 
 
 def _decode_tick(message: bytes | str, symbols: Mapping[int, str]) -> TradeTick | None:
@@ -148,7 +176,8 @@ def _decode_tick(message: bytes | str, symbols: Mapping[int, str]) -> TradeTick 
     *_, price, epoch = _TICKER.unpack(message)
     if epoch == 0:
         raise InvalidMarketData("Dhan ticker is missing a trade time")
-    return TradeTick(symbols[security_id], datetime.fromtimestamp(epoch, timezone.utc), price)
+    # A 4-byte price of 980.4 reads as 980.4000244, which would miss a stop at exactly 980.4. NSE prices are whole paise.
+    return TradeTick(symbols[security_id], datetime.fromtimestamp(epoch, timezone.utc), round(price, 2))
 
 
 class DhanMarketDataProvider:
@@ -163,7 +192,17 @@ class DhanMarketDataProvider:
         stale_after: float = 30,
         reconnect_attempts: int = 4,
         history_requests_per_second: float = 4,
+        local_copy: tuple[str, str] | None = None,
+        clock: Callable[[], float] | None = None,
     ) -> None:
+        """`local_copy` holds the HTTP and WebSocket address of alphacouncil.execution.local_dhan on this computer.
+
+        `clock` gives the time in epoch seconds, for a rehearsal on recorded days.
+        """
+        self._api_url, self._feed_url = local_copy or (_API_URL, _FEED_URL)
+        if local_copy and not all(on_this_computer(address) for address in local_copy):
+            raise ValueError("A copy of Dhan must run on this computer")
+        self._clock = clock or (lambda: time())
         self._ids = dict(security_ids)
         if not self._ids or any(
             not isinstance(symbol, str) or not symbol.strip()
@@ -190,7 +229,7 @@ class DhanMarketDataProvider:
         self._stream_lock = Lock()
         self._next_history_at = 0.0
         self._cooldown_until = 0.0
-        self._http = build_opener(_RejectRedirects())
+        self._http = opener(self._api_url)
 
     def history(self, symbol: str, start: date, end: date) -> list[DailyCandle]:
         if symbol not in self._ids:
@@ -222,12 +261,12 @@ class DhanMarketDataProvider:
             "securityId": str(self._ids[symbol]), "exchangeSegment": "NSE_EQ", "instrument": "EQUITY",
             "interval": str(minutes), "oi": False,
             "fromDate": day.isoformat(), "toDate": (last + timedelta(days=1)).isoformat(),
-        }, _INTRADAY_URL)
+        }, "/charts/intraday")
         return _minute_candles(payload, symbol, day, last)
 
-    def _request_history(self, payload: dict, url: str = _HISTORY_URL) -> object:
+    def _request_history(self, payload: dict, path: str = "/charts/historical") -> object:
         request = Request(
-            url,
+            self._api_url + path,
             data=json.dumps(payload).encode(),
             headers={
                 "access-token": self._access_token,
@@ -294,8 +333,9 @@ class DhanMarketDataProvider:
         })
         try:
             with connect(
-                f"{_FEED_URL}?{query}", open_timeout=_TIMEOUT, close_timeout=2,
-                max_size=4096, logger=_WIRE_LOG,
+                f"{self._feed_url}?{query}", open_timeout=_TIMEOUT, close_timeout=2,
+                max_size=_MAX_MESSAGE_BYTES, logger=_WIRE_LOG,
+                proxy=None if on_this_computer(self._feed_url) else True,
             ) as socket:
                 yield socket
         except InvalidStatus as exc:
@@ -358,18 +398,24 @@ class DhanMarketDataProvider:
                 raise StaleMarketData(silent) from None
             if monotonic() >= deadline:
                 raise StaleMarketData(silent)
-            try:
-                tick = _decode_tick(message, by_id)
-            except InvalidMarketData:
-                continue
-            if tick is None:
-                continue
-            age = time() - tick.timestamp.timestamp()
-            if not -2 <= age < self._stale_after:
-                continue
-            last = previous.get(tick.symbol)
-            if last is not None and (tick == last or tick.timestamp < last.timestamp):
-                continue
-            previous[tick.symbol] = tick
-            deadline = max(deadline, monotonic() + self._stale_after - max(age, 0))
-            yield tick
+            for packet in _packets(message):
+                try:
+                    tick = _decode_tick(packet, by_id)
+                except InvalidMarketData:
+                    continue
+                if tick is None:
+                    continue
+                age = self._clock() - tick.timestamp.timestamp()
+                if -2 <= age + _IST_AHEAD.total_seconds() < self._stale_after:
+                    # Dhan wrote trade times as India clock time until 20 November 2026, and as UTC since then.
+                    # No trade can be 5.5 hours in the future, so the two cannot be confused.
+                    tick = replace(tick, timestamp=tick.timestamp - _IST_AHEAD)
+                    age += _IST_AHEAD.total_seconds()
+                if not -2 <= age < self._stale_after:
+                    continue
+                last = previous.get(tick.symbol)
+                if last is not None and (tick == last or tick.timestamp < last.timestamp):
+                    continue
+                previous[tick.symbol] = tick
+                deadline = max(deadline, monotonic() + self._stale_after - max(age, 0))
+                yield tick

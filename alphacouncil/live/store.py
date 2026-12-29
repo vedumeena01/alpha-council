@@ -34,6 +34,7 @@ def open_read_only(path: Path) -> sqlite3.Connection:
 class LiveStore:
     def __init__(self, path: Path, config: LivePaperConfig):
         path = path.resolve()
+        self.name = path.name
         self._stop_file = stop_file(path)
         self._lock = sqlite3.connect(path.with_name(path.name + ".writer.sqlite3"), timeout=0)
         try:

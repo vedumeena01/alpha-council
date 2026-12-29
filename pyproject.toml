@@ -4,13 +4,13 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "alpha-council"
-version = "1.0.0"
-description = "Institutional Multi-Agent Quantitative Trading System & Pre-Trade Risk Framework"
+version = "2.0.0"
+description = "Paper-trading engine for NSE shares, built for DhanHQ market data, with risk checks before every order"
 readme = "README.md"
 authors = [
     { name = "Vedprakash Meena", email = "vedumeena01@users.noreply.github.com" }
 ]
-license = { text = "Apache-2.0" }
+license = { file = "LICENSE" }
 requires-python = ">=3.10"
 dependencies = [
     "numpy>=2.0.0",
@@ -21,7 +21,7 @@ dependencies = [
 ]
 
 [project.scripts]
-alpha-council = "alphacouncil.run_council:run_interactive_pitch_demo"
+alpha-council = "alphacouncil.live.__main__:main"
 
 [project.optional-dependencies]
 dev = [
@@ -34,11 +34,10 @@ dhan = ["websockets>=15,<18"]
 
 [tool.setuptools.packages.find]
 include = ["alphacouncil*"]
-exclude = ["training*", "tests*", "docs*", "test_results*"]
 
 [tool.pytest.ini_options]
 minversion = "8.0"
-testpaths = ["tests"]
+testpaths = ["tests", "research/tests"]
 pythonpath = ["."]
 python_files = ["test_*.py"]
 addopts = "-v --strict-markers"

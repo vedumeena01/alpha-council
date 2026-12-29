@@ -78,13 +78,13 @@ def test_the_gate_refuses_when_it_cannot_check_the_price(price):
 
 
 def test_the_gate_counts_from_the_journal_by_indian_day():
-    earlier = [Sent(NOW - timedelta(minutes=i), "1594", "BUY") for i in range(1, 4)]
+    earlier = [Sent(NOW - timedelta(minutes=i), "1594", "BUY", 1) for i in range(1, 4)]
     assert "for this stock and side" in gate().refusals(order(), earlier, NOW)[0]
     assert gate().refusals(order("SELL"), earlier, NOW) == []
     assert gate().refusals(order(), earlier, NOW + timedelta(days=1)) != []  # The price is a day old.
     fresh = gate(LastPrice(1500, NOW + timedelta(days=1)))
     assert fresh.refusals(order(), earlier, NOW + timedelta(days=1)) == []
-    others = [Sent(NOW - timedelta(minutes=1), str(i), "BUY") for i in range(50)]
+    others = [Sent(NOW - timedelta(minutes=1), str(i), "BUY", 1) for i in range(50)]
     assert "today" in gate().refusals(order(), others, NOW)[0]
 
 
@@ -98,20 +98,25 @@ def test_gate_limits_cannot_be_looser_than_dhans(bad):
 
 
 def test_the_dhan_page_shows_requests_and_never_a_client_id(tmp_path):
-    from alphacouncil.api.dhan_view import read_dhan
-    empty = read_dhan(tmp_path / "none.sqlite3", tmp_path / "none.json")
+    from alphacouncil.api.dhan_view import read_dhan, uses_dhan
+    from alphacouncil.api.method_view import read_method
+    empty = read_dhan(tmp_path / "none.sqlite3", tmp_path / "none.json", tmp_path / "none.json")
     assert empty["orders"] == [] and empty["drills"] is None and empty["problem"] is None and empty["sent"] is False
     with drills.engine(tmp_path) as rig:
         rig.buy("INFY")
         rig.order("SBIN", 1)
         rig.cycle(2, INFY=99, SBIN=110)
         drills.save(drills.run_drills(drills=drills.DRILLS[-2:]), tmp_path / "drills.json")
-        view = read_dhan(rig.path, tmp_path / "drills.json")
+        view = read_dhan(rig.path, tmp_path / "drills.json", tmp_path / "none.json")
+    # The account received live prices, so neither page may say that Dhan's prices are unused.
+    assert view["connections"][0]["state"] == "BUILT" and empty["connections"][0]["state"] == "NEEDS_ACCESS"
+    assert read_method(uses_dhan(rig.path))["data"][-1]["used"] is True
+    assert read_method(uses_dhan(tmp_path / "none.sqlite3"))["data"][-1]["used"] is False
     assert [(order["symbol"], order["status"]) for order in view["orders"]] == [("SBIN", "WAITING"), ("INFY", "FILLED")]
     body = view["orders"][0]["body"]
     assert body["securityId"] == "3045" and body["stopLossPrice"] < body["price"] < body["targetPrice"]
     assert body["dhanClientId"] == "<client id>" and view["drills"]["passed"] == view["drills"]["total"] == 2
     (tmp_path / "drills.json").write_text("[1]", encoding="utf-8")
     (tmp_path / "bad.sqlite3").write_text("not a database", encoding="utf-8")
-    broken = read_dhan(tmp_path / "bad.sqlite3", tmp_path / "drills.json")
+    broken = read_dhan(tmp_path / "bad.sqlite3", tmp_path / "drills.json", tmp_path / "none.json")
     assert broken["orders"] == [] and broken["problem"] and broken["drills"] is None

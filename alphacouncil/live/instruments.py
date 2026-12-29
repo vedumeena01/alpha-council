@@ -45,7 +45,7 @@ def check_instruments(lines: Iterable[str], security_ids: Mapping[str, int]) -> 
 
 def fetch_and_check(security_ids: Mapping[str, int]) -> dict:
     try:
-        with urlopen(Request(URL, headers={"Accept": "text/csv"}), timeout=30) as response:
+        with urlopen(Request(URL, headers={"Accept": "text/csv"}), timeout=30) as response:  # nosec B310
             return check_instruments(TextIOWrapper(response, encoding="utf-8", newline=""), security_ids)
     except (URLError, OSError, HTTPException, UnicodeError, csv.Error):
         raise InstrumentListError("Dhan's instrument list could not be downloaded") from None

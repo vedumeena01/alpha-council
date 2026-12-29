@@ -19,14 +19,14 @@ SAFETY = {
     "is_mock": False,
     "is_synthetic_replay": False,
     "is_simulation": True,
-    "mode_label": "PAPER TRADING • DHAN MARKET DATA",
+    "mode_label": "VIRTUAL ORDERS • DHAN MARKET DATA",
 }
 
 
 RECORDED = {
     "execution_mode": "RECORDED_MARKET_REPLAY",
     "data_source": "RECORDED_MARKET_RUNTIME",
-    "mode_label": "RECORDED MARKET DATA • REPLAY • PAPER ONLY",
+    "mode_label": "RECORDED MARKET DATA • REPLAY • VIRTUAL ORDERS",
 }
 
 

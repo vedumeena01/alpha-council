@@ -74,7 +74,9 @@ $ErrorActionPreference = "Stop"
 function Start-Python([string[]]$Arguments) {
     # Start-Process joins arguments without quoting, which splits paths that contain spaces.
     $Quoted = $Arguments | ForEach-Object { '"' + $_ + '"' }
-    Start-Process -FilePath $PythonExe -ArgumentList $Quoted -WorkingDirectory $RepoRoot -NoNewWindow -PassThru
+    $Started = Start-Process -FilePath $PythonExe -ArgumentList $Quoted -WorkingDirectory $RepoRoot -NoNewWindow -PassThru
+    $null = $Started.Handle  # Windows PowerShell only keeps the exit code when the handle was read.
+    $Started
 }
 
 $RepoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
@@ -96,6 +98,21 @@ try {
             throw "Python interpreter not found (.venv\Scripts\python.exe or python on PATH)."
         }
         $PythonExe = $PythonCmd.Source
+    }
+
+    if ($Mode -ne "Record") {
+        # A second start would leave its bot running beside a dashboard that cannot open.
+        $Probe = New-Object System.Net.Sockets.TcpClient
+        try {
+            $Taken = $Probe.ConnectAsync("127.0.0.1", $Port).Wait(1000)
+        } catch {
+            $Taken = $false
+        } finally {
+            $Probe.Dispose()
+        }
+        if ($Taken) {
+            throw "Port $Port is already in use. Alpha Council may be open in another window. Use that window, or close it and start again."
+        }
     }
 
     $DistIndex = Join-Path $RepoRoot "frontend\dist\index.html"
@@ -121,6 +138,9 @@ try {
     $SourceQuery = "auto"
     if ($Mode -in "RealMarket", "Record") {
         $SourceQuery = "live"
+        if (($LiveConfig -eq "alpha.paper.local.json") -and (-not (Test-Path $LiveConfig))) {
+            Copy-Item "config/live-account.json" $LiveConfig  # Your own copy. Git ignores it.
+        }
         if (-not (Test-Path $LiveConfig)) {
             throw "Live config file not found: $LiveConfig"
         }
@@ -167,6 +187,15 @@ try {
         # Invariant formatting keeps the decimal point on machines with a decimal comma.
         $Pace = $SecondsPerSession.ToString([Globalization.CultureInfo]::InvariantCulture)
         $RecordedArgs = @("-m", "alphacouncil.live", "replay", "--config", $RecordedConfig, "--data", $RecordedData, "--db", $LiveDb, "--sessions", "$Sessions", "--seconds", $Pace)
+        & $PythonExe -c "import importlib.util, sys; sys.exit(importlib.util.find_spec('websockets') is None)"
+        if ($LASTEXITCODE -eq 0) {
+            # Prices and orders go through a local copy of Dhan. The Dhan and Safety tab counts them.
+            New-Item -ItemType Directory -Force "paper_records" | Out-Null
+            Remove-Item "paper_records/rehearsal.json" -ErrorAction SilentlyContinue
+            $RecordedArgs += @("--rehearsal", "paper_records/rehearsal.json")
+        } else {
+            Write-Warning "The websockets package is missing, so prices go straight to the engine. Install it with: pip install .[dhan]"
+        }
         $RuntimeProcess = Start-Python $RecordedArgs
     } elseif ($Mode -eq "Replay") {
         $SourceQuery = "sqlite"
@@ -229,7 +258,11 @@ try {
             throw "The paper bot stopped. Start this script again to resume the same account."
         }
         if ($Mode -eq "Recorded" -and $null -ne $RuntimeProcess -and $RuntimeProcess.HasExited) {
-            Write-Host "[Alpha Council V2] The recorded market has ended. The dashboard keeps showing its result." -ForegroundColor Green
+            if ($RuntimeProcess.ExitCode -eq 0) {
+                Write-Host "[Alpha Council V2] The recorded market has ended. The dashboard keeps showing its result." -ForegroundColor Green
+            } else {
+                Write-Warning "The recorded market stopped early. The reason is above. Close this window and start again."
+            }
             $RuntimeProcess = $null
         }
         Start-Sleep -Seconds 1

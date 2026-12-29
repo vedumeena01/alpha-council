@@ -66,7 +66,7 @@ def read_shares(lines: Iterable[str]) -> list[Share]:
 
 def download_shares() -> list[Share]:
     try:
-        with urlopen(Request(URL, headers={"Accept": "text/csv"}), timeout=30) as response:
+        with urlopen(Request(URL, headers={"Accept": "text/csv"}), timeout=30) as response:  # nosec B310
             return read_shares(TextIOWrapper(response, encoding="utf-8", newline=""))
     except (URLError, OSError, HTTPException, UnicodeError, csv.Error):
         raise InstrumentListError("Dhan's instrument list could not be downloaded") from None
