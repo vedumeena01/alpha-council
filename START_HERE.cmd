@@ -2,10 +2,15 @@
 rem Double-click to see Alpha Council work on recorded NSE prices. The first start needs Python and the internet once.
 cd /d "%~dp0"
 set "RUN=.venv\Scripts\python.exe"
-"%RUN%" -c "import fastapi, websockets, alphacouncil" >nul 2>&1 && goto start
+if not exist requirements.txt (
+    echo The other files are missing. Extract the whole ZIP file first, then open START_HERE.cmd in the new folder.
+    goto failed
+)
+rem pip installs the project itself last, so this import proves that the setup finished. -I leaves this folder out.
+"%RUN%" -I -c "import alphacouncil" >nul 2>&1 && goto start
 
 echo Setting up Alpha Council. This happens once and takes a minute or two.
-if exist "%RUN%" goto packages
+"%RUN%" -m pip --version >nul 2>&1 && goto packages
 set "BASE="
 for %%V in (3.13 3.12 3.11 3.10) do if not defined BASE (py -%%V -c "" >nul 2>&1 && set "BASE=py -%%V")
 if not defined BASE (python -c "import sys; sys.exit(sys.version_info < (3, 10))" >nul 2>&1 && set "BASE=python")

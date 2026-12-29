@@ -75,7 +75,7 @@ A replay database is marked for life. `run` refuses it, `replay` refuses a datab
 
 `execution/broker_book.py` follows each order from the first send to its last fill. It saves an order before sending it, so a crash or a lost answer cannot cause a second send. Only the broker's order book changes a status or a fill count. New orders are blocked while an answer is missing, a broker row cannot be true, the book is older than a minute, or the share counts differ. Shares held before the first order are recorded once and left alone. It handles limit entries and sales. It does not place or move broker-side stops yet.
 
-`python -m alphacouncil.execution.broker_drill --config alpha.paper.local.json --symbol INFY --price 1500` runs that path against Dhan's sandbox with two one-share orders and saves the result for `readiness`. On Windows, use `scripts/dhan_sandbox_drill.cmd`.
+`python -m alphacouncil.execution.broker_drill --config config/live-account.json --symbol INFY --price 1500` runs that path against Dhan's sandbox with two one-share orders and saves the result for `readiness`. On Windows, use `scripts/dhan_sandbox_drill.cmd`.
 
 The `sandbox` command sends plain limit entries to `https://sandbox.dhan.co/v2` through the same book. It needs `DHAN_SANDBOX_CLIENT_ID` and `DHAN_SANDBOX_TOKEN` from Dhan Cloud. Dhan does not list Super Orders among its sandbox endpoints. This has been tested only with local responses. The file contains no production address.
 

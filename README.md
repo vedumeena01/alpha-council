@@ -14,7 +14,7 @@ Alpha Council reads NSE prices, looks for trades with fixed rules, checks the ri
 
 ## Start
 
-**Windows:** download the repository and double-click **`START_HERE.cmd`**. The first start needs Python 3.10 to 3.13 and the internet once. After that it works offline and without an account.
+**Windows:** download the repository, extract the ZIP and double-click **`START_HERE.cmd`**. The first start needs Python 3.10 to 3.13 and the internet once. After that it works offline and without an account.
 
 It replays 60 real market days in about five minutes and opens the dashboard at http://127.0.0.1:8000.
 
