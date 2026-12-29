@@ -9,6 +9,7 @@ import { ConnectionAndLogsPanel } from './components/ConnectionAndLogsPanel';
 import { DhanPanel } from './components/DhanPanel';
 import { EnginePanel } from './components/EnginePanel';
 import { EquityCurveCard } from './components/EquityCurveCard';
+import { MethodPanel } from './components/MethodPanel';
 import { MomentumPanel } from './components/MomentumPanel';
 import { PortfolioKpiGrid } from './components/PortfolioKpiGrid';
 import { PositionsAndOrdersPanel } from './components/PositionsAndOrdersPanel';
@@ -38,6 +39,7 @@ const VALID_TABS: readonly NavTab[] = [
   'logs',
   'momentum',
   'dhan',
+  'method',
 ];
 
 function initialSourceMode(): SourceQueryMode {
@@ -594,7 +596,7 @@ export function App() {
             reached {snapshot.connection.replay_cursor_index}/
             {snapshot.connection.replay_total_bars}{' '}
             {snapshot.engine?.recording ? 'sessions' : 'bars'} ({snapshot.connection.current_session}).
-            Paper runtime is complete and not actively trading; HTTP polling remains read-only.
+            The run is complete and not actively trading. The screen shows its result.
           </div>
         )}
 
@@ -750,6 +752,8 @@ export function App() {
         )}
 
         {activeTab === 'dhan' && <DhanPanel />}
+
+        {activeTab === 'method' && <MethodPanel />}
 
         {activeTab === 'momentum' && <MomentumPanel />}
 

@@ -40,7 +40,7 @@ export function PortfolioKpiGrid({
               : 'bg-slate-800/80 text-cyan-300 ring-1 ring-slate-700'
           }`}
         >
-          {isMock ? 'MOCK CAPITAL DATA' : 'VIRTUAL PAPER CAPITAL (INR)'}
+          {isMock ? 'MOCK CAPITAL DATA' : 'VIRTUAL CAPITAL (INR)'}
         </span>
       </div>
 

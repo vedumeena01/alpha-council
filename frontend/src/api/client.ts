@@ -3,6 +3,7 @@ import type {
   SourceQueryMode,
   SymbolChartPayload,
 } from '../types/dashboard';
+import type { MethodView } from '../types/method';
 import type { DhanView } from '../types/dhan';
 import type { MomentumAccount } from '../types/momentum';
 
@@ -201,6 +202,10 @@ export function fetchMomentum(signal?: AbortSignal): Promise<ApiResult<MomentumA
 
 export function fetchDhan(signal?: AbortSignal): Promise<ApiResult<DhanView>> {
   return fetchJsonWithRetry<DhanView>('/api/dhan', { signal });
+}
+
+export function fetchMethod(signal?: AbortSignal): Promise<ApiResult<MethodView>> {
+  return fetchJsonWithRetry<MethodView>('/api/method', { signal });
 }
 
 export function fetchSymbolChart(

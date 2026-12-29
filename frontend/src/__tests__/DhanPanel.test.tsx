@@ -15,6 +15,11 @@ const VIEW: DhanView = {
   })),
   limits: [{ name: 'Order requests in a second', dhan: '10', engine: '5' }],
   connections: [{ name: 'Real orders', state: 'NOT_BUILT', detail: 'Left out on purpose.' }],
+  rehearsal: {
+    at: '2026-12-29T05:24:33Z', finished: true, sessions: 60, sessions_done: 60, prices: 4222, orders: 22, fills: 22, updates: 21,
+    cuts: 1, days_matched: 59, days_different: 1, requests: 352,
+    stops: [{ name: "Dhan's kill switch", ok: false, detail: 'The order went through' }],
+  },
   drills: {
     at: '2026-12-28T10:00:00Z', seconds: 2.1, passed: 1, total: 2,
     drills: [
@@ -40,11 +45,16 @@ test('shows the unsent request of the chosen order and an honest drill result', 
   expect(screen.getByText('1 of 2 drills passed')).toBeInTheDocument();
   expect(screen.getByLabelText('Failed')).toBeInTheDocument();
   expect(screen.getByText('Not built')).toBeInTheDocument();
+  expect(screen.getByText('4,222')).toBeInTheDocument();
+  expect(screen.getByText('21 of 22')).toBeInTheDocument();
+  expect(screen.getByText('59 of 60')).toBeInTheDocument();
+  expect(screen.getByLabelText('Did not work')).toBeInTheDocument();
 });
 
 test('explains an empty account and drills that have not run', async () => {
-  serve({ ...VIEW, orders: [], drills: null });
+  serve({ ...VIEW, orders: [], drills: null, rehearsal: null });
   render(<DhanPanel />);
   expect(await screen.findByText(/first request appears/)).toBeInTheDocument();
   expect(screen.getByText(/Not run yet/)).toBeInTheDocument();
+  expect(screen.queryByText(/local copy of Dhan/)).not.toBeInTheDocument();
 });

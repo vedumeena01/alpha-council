@@ -7,8 +7,6 @@ opens the paper account or the network. A pass shows how the code reacts, not ho
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from datetime import date, datetime, timedelta, timezone
-import json
-import os
 from pathlib import Path
 from struct import pack
 from tempfile import TemporaryDirectory
@@ -23,6 +21,7 @@ from alphacouncil.execution.paper_trader import PendingLimitOrder
 from alphacouncil.execution.simulated_dhan import SimulatedDhan
 from alphacouncil.live.calendar import NseCalendar
 from alphacouncil.live.config import LivePaperConfig
+from alphacouncil.live.files import save_json
 from alphacouncil.live.runtime import FeedFailure, HistoryReady, LivePaperRuntime, TickReceived
 from alphacouncil.live.store import LiveStore, stop_file
 from alphacouncil.live.strategy import StrategyBar, StrategyHistory
@@ -357,10 +356,8 @@ def run_drills(report: Callable[[dict], None] = lambda row: None, drills=DRILLS)
 
 
 def save(result: dict, path: Path) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    partial = path.with_suffix(".partial")
-    partial.write_text(json.dumps(result, indent=2, ensure_ascii=False), encoding="utf-8")
-    os.replace(partial, path)
+    if not save_json(path, result):
+        raise OSError("The result could not be saved")
 
 
 def show(pause: float) -> Callable[[dict], None]:

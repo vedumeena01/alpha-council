@@ -1,18 +1,21 @@
 """What the engine would ask of DhanHQ, for the dashboard. It reads local files only and sends nothing."""
 
 from contextlib import closing
-import json
 from pathlib import Path
 import sqlite3
 
 from alphacouncil.execution.dhan_orders import super_order_request
 from alphacouncil.execution.order_gate import DHAN_ORDERS_PER_DAY, DHAN_ORDERS_PER_SECOND, GateLimits
 from alphacouncil.live.config import LivePaperConfig
+from alphacouncil.live.files import read_json
 from alphacouncil.live.ledger import LiveState, Order, OrderResult
 from alphacouncil.live.store import open_read_only
 
 _LATEST = 3
 _GATE = GateLimits(max_order_value=1)
+_COUNTS = (
+    "sessions", "sessions_done", "prices", "orders", "fills", "updates", "cuts", "days_matched", "days_different", "requests",
+)
 
 # Dhan's figures come from its public API documents, read on 28 December 2026.
 LIMITS = [
@@ -25,11 +28,12 @@ LIMITS = [
 BUILT, WAITING, MISSING = "BUILT", "NEEDS_ACCESS", "NOT_BUILT"
 CONNECTIONS = [
     {"name": "Daily candles and live prices", "state": WAITING,
-     "detail": "Built from Dhan's documents and tested on local copies of its messages. Needs a token and the Data API plan."},
+     "detail": "Built from Dhan's documents and tested against a local copy of Dhan. Needs a token and the Data API plan."},
     {"name": "Super Order requests", "state": BUILT, "detail": "Prepared for every virtual order, as shown here. Never sent."},
     {"name": "Order journal and order gate", "state": BUILT, "detail": "Saved before sending, never sent twice, checked for size, price and rate."},
     {"name": "Test orders in Dhan's sandbox", "state": WAITING, "detail": "The drill is written. Needs a sandbox token."},
-    {"name": "Order updates over WebSocket", "state": MISSING, "detail": "The order book is read again after each step instead."},
+    {"name": "Order updates over WebSocket", "state": WAITING,
+     "detail": "Works with the local copy of Dhan. Each update makes the engine read the order book again."},
     {"name": "Fixed internet address", "state": MISSING, "detail": "Dhan needs a registered static IP for orders. This means a small server."},
     {"name": "Real orders", "state": MISSING, "detail": "Left out on purpose. The program has no address for them."},
 ]
@@ -58,7 +62,7 @@ def _orders(path: Path) -> list[dict]:
 
 def _drills(path: Path) -> dict | None:
     try:
-        result = json.loads(path.read_text(encoding="utf-8"))
+        result = read_json(path)
         rows = [{key: row[key] for key in ("id", "group", "name", "ok", "detail")} for row in result["drills"]]
         return {
             "at": str(result["at"]), "seconds": float(result["seconds"]), "drills": rows,
@@ -68,7 +72,20 @@ def _drills(path: Path) -> dict | None:
         return None
 
 
-def read_dhan(db: Path, drills: Path) -> dict:
+def _rehearsal(path: Path) -> dict | None:
+    """The last run through the local copy of Dhan."""
+    try:
+        result = read_json(path)
+        return {
+            "at": str(result["at"]), "finished": result["finished"] is True,
+            **{name: int(result[name]) for name in _COUNTS},
+            "stops": [{"name": str(row["name"]), "ok": row["ok"] is True, "detail": str(row["detail"])} for row in result["stops"]],
+        }
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
+def read_dhan(db: Path, drills: Path, rehearsal: Path) -> dict:
     try:
         orders, problem = _orders(db), None
     except (sqlite3.Error, OSError, ValueError, KeyError, TypeError):
@@ -76,4 +93,5 @@ def read_dhan(db: Path, drills: Path) -> dict:
     return {
         "endpoint": "POST /v2/super/orders", "sent": False, "orders": orders, "problem": problem,
         "limits": LIMITS, "connections": CONNECTIONS, "drills": _drills(drills),
+        "rehearsal": _rehearsal(rehearsal),
     }

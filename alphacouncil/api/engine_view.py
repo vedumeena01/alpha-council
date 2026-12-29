@@ -8,7 +8,7 @@ from alphacouncil.api.schemas import (
 from alphacouncil.execution.entry_rules import MIN_ENTRY_SCORE, SECTOR_SUPPORT_BONUS
 
 REASONS = {
-    "ORDER_PLACED": "The zone scored enough and passed every risk check. A paper limit order was placed.",
+    "ORDER_PLACED": "The zone scored enough and passed every risk check. A virtual limit order was placed.",
     "RISK_LIMIT": "The zone scored enough, but the risk limits left no room for one share.",
     "PRICE_BELOW_STOP": "The price is already under the planned stop, so the zone has failed.",
     "ORDER_WAITING": "An earlier limit order is still waiting for its price.",
@@ -71,7 +71,7 @@ def build_engine(
             status="BLOCKED" if halted else ("OK" if scanned else "WAITING"),
         ),
         EngineStage(
-            key="orders", label="Paper orders", value=f"{len(pending)} waiting",
+            key="orders", label="Virtual orders", value=f"{len(pending)} waiting",
             detail=f"{len(holdings)} held, {engine['orders_filled']} filled so far",
             status="OK" if pending or holdings else "WAITING",
         ),
