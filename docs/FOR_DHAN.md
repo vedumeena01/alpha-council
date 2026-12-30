@@ -8,8 +8,9 @@ A paper-trading engine for NSE cash shares, built for DhanHQ. It shows the reaso
 
 1. Double-click `START_HERE.cmd`. It breaks 14 things on purpose, then replays 60 real market days.
 2. **Overview** shows the account. Watch a price reach an order and the order fill.
-3. **DhanHQ & Safety** shows the exact Super Order request for each virtual order, Dhan's limits beside the engine's own, and the count of shares on both sides.
-4. **Rules & Data** shows how it decides, and that the current rules lost money.
+3. **Performance** shows profit and loss by month, day, sector, stock and exit. Select any bar and every chart follows.
+4. **DhanHQ & Safety** shows the exact Super Order request for each virtual order, Dhan's limits beside the engine's own, and the count of shares on both sides.
+5. **Rules & Data** shows how it decides, and that the current rules lost money.
 
 ## How it would connect
 

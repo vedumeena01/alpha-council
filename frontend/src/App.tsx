@@ -11,6 +11,7 @@ import { EnginePanel } from './components/EnginePanel';
 import { EquityCurveCard } from './components/EquityCurveCard';
 import { MethodPanel } from './components/MethodPanel';
 import { MomentumPanel } from './components/MomentumPanel';
+import { PerformancePanel } from './components/PerformancePanel';
 import { PortfolioKpiGrid } from './components/PortfolioKpiGrid';
 import { PositionsAndOrdersPanel } from './components/PositionsAndOrdersPanel';
 import { RiskAndKillSwitchPanel } from './components/RiskAndKillSwitchPanel';
@@ -32,6 +33,7 @@ const POLL_INTERVAL_MS = 5000;
 const MAX_REVISION_RESYNC_ATTEMPTS = 3;
 const VALID_TABS: readonly NavTab[] = [
   'overview',
+  'performance',
   'charts',
   'positions',
   'history',
@@ -695,6 +697,14 @@ export function App() {
               refreshError={dashError}
             />
           </>
+        )}
+
+        {activeTab === 'performance' && (
+          <PerformancePanel
+            key={snapshotState?.source}
+            snapshot={snapshot}
+            onSelectSymbol={handleSelectSymbol}
+          />
         )}
 
         {activeTab === 'charts' && (

@@ -22,6 +22,7 @@ import type {
 
 export type NavTab =
   | 'overview'
+  | 'performance'
   | 'charts'
   | 'positions'
   | 'history'
@@ -53,6 +54,7 @@ interface SafetyBannerProps {
 
 const NAV_TABS: { id: NavTab; label: string }[] = [
   { id: 'overview', label: 'Terminal Overview' },
+  { id: 'performance', label: 'Performance' },
   { id: 'charts', label: 'Charts & Signals' },
   { id: 'positions', label: 'Positions & Orders' },
   { id: 'history', label: 'Trade History' },
